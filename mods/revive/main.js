@@ -7,7 +7,7 @@
 // work while this dialog, and the app, are closed.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, Input, InputState } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, Input, InputState, TextareaState, Textarea } from "gpui-base";
 import { run, theme, focused, home, props, closeOverlay, notify, shared, setShared } from "herdr";
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
@@ -54,6 +54,10 @@ const HEADER_H = 80; // Snapshots keep the Revive header above their own panel t
 const NOTE_H = 56;
 const UPDATE_H = 150;
 const CAME_BACK_H = 80;
+// Reboot messages: a change is saved this long after the last keystroke.
+const SAVE_MS = 600;
+// Send asks for a second click within this long, so a stray one types into no agent.
+const CONFIRM_MS = 4000;
 // Shared state: the latest came-back resume the person dismissed (lib/core.js cameBack).
 const CAME_BACK_SEEN = "revive.cameBack";
 
@@ -270,6 +274,17 @@ export default class Revive extends View {
     this.snapshotNote = null;
     this.snapshotResults = [];
     this.focus = focused()?.terminal ?? null;
+    // The reboot messages page (`M`): what the engine keeps, its text areas, edits not yet saved.
+    this.page = "sessions";
+    this.msgs = null;
+    this.areas = {};
+    this.pending = {};
+    this.saveChain = Promise.resolve();
+    this.revs = {};
+    this.confirmGen = 0;
+    this.saveGen = 0;
+    this.typing = null;
+    this.confirmSend = false;
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.update = updater({ shared, setShared, fetch, wait: (ms) => new Promise((done) => cx.timer.after(ms, () => done())) });
@@ -283,6 +298,11 @@ export default class Revive extends View {
     // An overlay may not take focus while it is still opening; ask again once it is up.
     cx.timer.after(120, () => this.handle.focus());
     this.load(cx, { setup: true });
+    // For the footer's dot: whether the post-reboot message is on.
+    cx.spawn(async (cx) => {
+      const r = await engine(["messages"]);
+      if (r.ok && !this.msgs) { try { this.msgs = JSON.parse(r.out); cx.notify(); } catch { /* the page asks again */ } }
+    });
     cx.timer.every(REFRESH_MS, (cx) => this.load(cx));
     cx.spawn(async (cx) => { await this.update.check(); cx.notify(); });
     cx.spawn(async (cx) => { await this.loadPrograms(); cx.notify(); });
@@ -715,6 +735,168 @@ export default class Revive extends View {
     cx.notify();
   }
 
+  // ── reboot messages ──
+
+  /** The reboot messages page. Its text areas are made once the engine has said what is saved. */
+  openMessages(cx) {
+    this.page = "messages";
+    this.note = null;
+    cx.notify();
+    if (checking()) return;
+    if (this.msgs) { this.makeAreas(); return; }
+    cx.spawn(async (cx) => {
+      const r = await engine(["messages"]);
+      if (!r.ok) this.note = { level: "error", text: r.error };
+      else {
+        // Another open of the page may have loaded them first: keep those, and what was typed there.
+        try { if (!this.msgs) { this.msgs = JSON.parse(r.out); this.makeAreas(); } }
+        catch { this.note = { level: "error", text: "revive.mjs answered something that isn't JSON." }; }
+      }
+      cx.notify();
+    });
+  }
+
+  makeAreas() {
+    for (const k of ["pre", "post"]) {
+      if (this.areas[k]) continue;
+      const area = TextareaState.new({ value: this.msgs[k] });
+      area.set_auto_grow(3, 7);
+      area.on("change", (_e, cx) => {
+        if (area.value() === this.msgs[k]) return;
+        this.msgs[k] = area.value();
+        this.pending[k] = true;
+        this.revs[k] = (this.revs[k] ?? 0) + 1;
+        // Armed for the text it had: a changed message needs confirming again.
+        if (k === "pre") this.confirmSend = false;
+        const gen = ++this.saveGen;
+        cx.notify();
+        cx.timer.after(SAVE_MS, (cx2) => { if (gen === this.saveGen) this.saveMessages(cx2 ?? cx); });
+      });
+      area.on("focus", (_e, cx) => { this.typing = k; cx.notify(); });
+      area.on("blur", (_e, cx) => { if (this.typing === k) this.typing = null; cx.notify(); });
+      this.areas[k] = area;
+    }
+  }
+
+  /**
+   * Runs FN after every earlier save, toggle, reset and send has finished.
+   * Each reads the settings file and writes it back: two at once could undo
+   * each other, and a send must go out with the text last typed.
+   */
+  queue(fn) {
+    const run = this.saveChain.then(fn, fn);
+    this.saveChain = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * Writes the edits not saved yet; resolves to the engine's answer. An edit
+   * stays pending until the engine has it, so a failed save is tried again
+   * with the latest text, and one typed meanwhile is saved next.
+   */
+  async writePending() {
+    const keys = ["pre", "post"].filter((k) => this.pending[k]);
+    if (!keys.length) return { ok: true };
+    for (const k of keys) this.pending[k] = false;
+    const r = await engine(["messages", "set", ...keys.flatMap((k) => [`--${k}`, this.msgs[k]])]);
+    if (!r.ok) for (const k of keys) this.pending[k] = true;
+    return r;
+  }
+
+  flush() { return this.queue(() => this.writePending()); }
+
+  saveMessages(cx) {
+    cx.spawn(async (cx) => {
+      const r = await this.flush();
+      if (!r.ok) this.note = { level: "error", text: `Not saved: ${r.error}` };
+      cx.notify();
+    });
+  }
+
+  /**
+   * A change the engine answers with the messages as they now apply: the
+   * toggle, a reset. Not if the edits before it couldn't be saved: the
+   * person would see text the file doesn't hold.
+   */
+  changeMessages(args, cx, after = null, stale = () => false) {
+    this.note = null;
+    cx.spawn(async (cx) => {
+      const r = await this.queue(async () => {
+        const saved = await this.writePending();
+        if (!saved.ok) return { ...saved, error: `Not saved: ${saved.error}` };
+        // Overtaken by the person while it waited its turn: do nothing.
+        if (stale()) return { ok: true, skipped: true };
+        return engine(["messages", "set", ...args]);
+      });
+      if (r.skipped) { cx.notify(); return; }
+      if (!r.ok) this.note = { level: "error", text: r.error };
+      else {
+        try {
+          const next = JSON.parse(r.out);
+          // Typed while this ran: the text area has it, the next save writes it.
+          for (const k of ["pre", "post"]) if (this.pending[k]) next[k] = this.msgs[k];
+          this.msgs = next;
+          after?.();
+        } catch { this.note = { level: "error", text: "revive.mjs answered something that isn't JSON." }; }
+      }
+      cx.notify();
+    });
+  }
+
+  /** A reset that waited behind other work is dropped if the person typed in that message since. */
+  resetMessage(k, cx) {
+    const rev = this.revs[k] ?? 0;
+    this.changeMessages(["--reset", k], cx, () => this.areas[k]?.set_value(this.msgs[k]), () => (this.revs[k] ?? 0) !== rev);
+  }
+
+  /** The first click (or S) arms Send; the second, within CONFIRM_MS, types the message into every running agent. */
+  sendPre(cx) {
+    if (this.busy || !this.msgs?.pre?.trim()) return;
+    if (!this.confirmSend) {
+      this.confirmSend = true;
+      const gen = ++this.confirmGen;
+      cx.notify();
+      cx.timer.after(CONFIRM_MS, (cx2) => { if (gen === this.confirmGen) { this.confirmSend = false; (cx2 ?? cx).notify(); } });
+      return;
+    }
+    this.confirmSend = false;
+    // The message as it reads now, when the person confirms: what goes out, whatever is typed after.
+    const text = this.msgs.pre;
+    this.action = "broadcast";
+    this.note = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        // After the saves before it, with the text as last typed.
+        r = await this.queue(async () => {
+          const saved = await this.writePending();
+          return saved.ok ? engine(["broadcast", "--text", text]) : { ...saved, error: `Not sent: the message couldn't be saved. ${saved.error}` };
+        });
+      } finally { this.action = null; }
+      if (!r.ok) { this.note = { level: "error", text: r.error }; cx.notify(); return; }
+      let out;
+      try { out = JSON.parse(r.out); } catch { this.note = { level: "error", text: "revive.mjs answered something that isn't JSON." }; cx.notify(); return; }
+      const where = (x) => this.entries.find((e) => e.address === x.terminal)?.where ?? x.terminal;
+      const sent = out.sent ?? [], failed = out.failed ?? [];
+      const parts = [sent.length === 0 ? "No running agent got it." : `Sent to ${sent.length === 1 ? "1 agent" : `${sent.length} agents`}: ${sent.map(where).join(", ")}.`];
+      if (failed.length) parts.push(`Not sent to ${failed.map((x) => `${where(x)} (${AGENTS[x.agent]?.name ?? x.agent}: ${x.error})`).join(", ")}.`);
+      this.note = { level: failed.length || !sent.length ? "error" : "info", text: parts.join(" ") };
+      if (sent.length && !failed.length) notify({ title: "Revive", body: parts[0], level: "success", timeout: 3000 });
+      cx.notify();
+    });
+  }
+
+  back(cx) {
+    this.saveMessages(cx);
+    this.page = "sessions";
+    this.confirmSend = false;
+    this.note = null;
+    this.typing = null;
+    this.handle.focus();
+    cx.notify();
+  }
+
   snapshotPanel(t) {
     const busy = this.snapshotBusy;
     const list = this.snapshotView === "list";
@@ -982,6 +1164,16 @@ export default class Revive extends View {
   key(e, cx) {
     const entry = this.current();
     const k = e.key;
+    // Typing in a text area reaches here too: then only Esc does anything, which leaves the text.
+    if (this.page === "messages") {
+      if (k === "escape") {
+        cx.stop_propagation();
+        if (this.typing) { this.areas[this.typing]?.blur(); this.handle.focus(); }
+        else this.back(cx);
+      // A held key repeats: only a second, separate press confirms the send.
+      } else if (k === "s" && !this.typing && !e.is_held) this.sendPre(cx);
+      return;
+    }
     if (this.worktreeView) {
       if (k === "escape") {
         cx.stop_propagation();
@@ -1003,6 +1195,7 @@ export default class Revive extends View {
     }
     if (k === "r") { this.load(cx); return; }
     if (this.dashboard) return;
+    if (k === "m") { this.openMessages(cx); return; }
     if (k === "w" && !this.busy) { this.previewWorktree(entry, cx); return; }
     if (!entry?.rec) return;
     if (entry.state === "running" && canFork(entry.rec.agent)) {
@@ -1028,6 +1221,9 @@ export default class Revive extends View {
 
   header(t) {
     const busy = this.busy || this.snapshotBusy;
+    if (this.page === "messages") return h_flex().items_center().px(20).py(18)
+      .child(div().flex_1().font_semibold().text_color(t.foreground).child("Reboot messages"))
+      .child(button(t, "messages-back", "Back", (_e, cx) => this.back(cx), { kind: "outline", small: true, hint: "Esc" }));
     const canClose = !this.dashboard?.busy && !this.snapshotBusy;
     return h_flex().flex_none().items_center().gap(12).px(20).py(18)
       .child(div().size(38).flex_none().rounded(11).bg(alpha(t.accent, "20")).flex().items_center().justify_center()
@@ -1283,10 +1479,18 @@ export default class Revive extends View {
   /** Setup status and a refresh action that also works before any sessions exist. */
   footer(t) {
     const s = this.setup;
+    // Reboot messages are for every agent, not one session: the way there stays in the footer,
+    // with a dot while the post-reboot message is on.
+    const messagesKey = h_flex().id("open-messages").gap(4).items_center().cursor_pointer()
+      .hover((st) => st.text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => this.openMessages(cx))
+      .child(kbd(t, "M")).child("reboot messages")
+      .when(Boolean(this.msgs?.postOn), (el) => el.child(div().size(6).rounded(3).bg(t.ansi2)));
     const refresh = button(t, "refresh", "Refresh", (_e, cx) => this.load(cx),
       { kind: "ghost", small: true, icon: "refresh", hint: "R", disabled: this.busy || this.loading });
     const bar = h_flex().flex_none().gap(12).items_center().px(20).py(11).border_t_1().border_color(t.border);
-    if (!s) return bar.child(div().flex_1()).child(refresh);
+    if (!s) return bar.child(div().flex_1()).child(messagesKey).child(refresh);
 
     const shells = Object.entries(s.shell ?? {}).filter(([, on]) => on).map(([name]) => name);
     // One entry per agent: true, false, or null when that agent isn't installed.
@@ -1302,7 +1506,7 @@ export default class Revive extends View {
         .child(div().text_size(12).font_medium().text_color(t.foreground).child("Ready"))
         .child(div().truncate().text_size(11.5).text_color(t.muted)
           .child([`${agents.length} agent${agents.length === 1 ? "" : "s"}`, ...shells].join("  ·  "))))
-        .child(refresh);
+        .child(messagesKey).child(refresh);
     }
 
     return bar.py(12).border_color(alpha(t.ansi3, "40")).bg(alpha(t.ansi3, "12"))
@@ -1310,8 +1514,49 @@ export default class Revive extends View {
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().text_size(12).font_medium().text_color(t.foreground).child("Setup isn't complete"))
         .child(div().truncate().text_size(11.5).text_color(t.muted).tooltip(missing.join(" · ")).child(missing.join(" · "))))
-      .child(refresh)
+      .child(messagesKey).child(refresh)
       .child(button(t, "install", this.action === "install" ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
+  }
+
+  /** A message's text area, in a frame that shows when it has the keyboard. */
+  messageBox(t, k, dim = false) {
+    const area = this.areas[k];
+    return div().id(`message-${k}`).w_full().px(10).py(8).rounded(8).bg(t.background).border_1()
+      .border_color(this.typing === k ? t.accent : t.border).cursor_text()
+      .when(dim, (el) => el.opacity(0.55))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(area ? Textarea.new(area).w_full().text_size(12.5).text_color(t.foreground) : div().h(54));
+  }
+
+  messagesPage(t) {
+    const m = this.msgs;
+    const differs = (k) => Boolean(m) && m[k] !== m.defaults?.[k];
+    const resetLink = (k) => link(t, `reset-${k}`, "Reset to default", (_e, cx) => this.resetMessage(k, cx));
+    const empty = !m?.pre?.trim();
+    const label = this.action === "broadcast" ? "Sending…" : this.confirmSend ? "Again to send" : "Send to all agents";
+    // A height of its own, as the other panels have: two tall text areas and
+    // a long list of agents not reached can outgrow the window. The note (what
+    // a send reached) scrolls with them, so it can be as long as it needs.
+    return v_flex().id("revive-messages").px(20).pt(2).pb(16)
+      .max_h(listMaxH(0) ?? 440).overflow_y_scroll()
+      .child(section(t, "BEFORE A REBOOT"))
+      .child(hint(t, "Typed into every agent running on this computer when you send it, as if you had. Agents Herdr sees waiting on a question are skipped."))
+      .child(div().mt(10).child(this.messageBox(t, "pre")))
+      .child(h_flex().mt(10).gap(12).items_center()
+        .when(differs("pre"), (el) => el.child(resetLink("pre")))
+        .child(div().flex_1())
+        .child(button(t, "send-pre", label, (_e, cx) => this.sendPre(cx), { kind: "solid", small: true, hint: "S", disabled: this.busy || empty || !m })))
+      // The switch turns the whole section on, so it sits on the section's title, as Auto does on a session's row.
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().child(section(t, "AFTER A REBOOT")))
+        .child(div().mt(10).text_size(11.5).text_color(m?.postOn ? t.foreground : t.dim).child(m?.postOn ? "Sends after a reboot" : "Off"))
+        .child(div().mt(10).child(toggle(t, "post-on", Boolean(m?.postOn), (_e, cx) => { if (m) this.changeMessages(["--post-on", m.postOn ? "off" : "on"], cx); }))))
+      .child(hint(t, "The first prompt of each session Revive brings back after the machine reboots, for Claude Code, Codex, Cursor and Antigravity CLI. Not after a core restart."))
+      .child(div().mt(10).child(this.messageBox(t, "post", !m?.postOn)))
+      .when(differs("post"), (el) => el.child(h_flex().mt(10).child(resetLink("post"))))
+      .when(Boolean(this.note), (el) => el.child(div().flex_none().mt(14).px(10).py(8).rounded(8).text_size(11.5)
+        .bg(alpha(this.note.level === "error" ? t.ansi1 : t.foreground, "14"))
+        .text_color(this.note.level === "error" ? t.ansi1 : t.muted).child(this.note.text)));
   }
 
   // The host only materializes eager children during check. Build the other
@@ -1339,7 +1584,7 @@ export default class Revive extends View {
         changes: { staged: 1, unstaged: 0, untracked: 0 },
       },
     };
-    return [list, name, sample.snapshotPanel(t), sample.worktreePanel(t)];
+    return [this.messagesPage(t), list, name, sample.snapshotPanel(t), sample.worktreePanel(t)];
   }
 
   render(_cx) {
@@ -1350,6 +1595,13 @@ export default class Revive extends View {
       .w_full().bg(t.popover).child(this.header(t)).child(this.recoveryPanel(t));
     if (this.snapshotView) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().bg(t.popover).child(this.header(t)).child(this.snapshotPanel(t));
+    if (this.page === "messages") {
+      return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+        .w_full().bg(t.popover)
+        .child(this.header(t))
+        .child(div().flex_none().h(1).bg(t.border))
+        .child(this.messagesPage(t));
+    }
     const others = this.entries.filter((e) => e.rec && e.address !== this.focus);
     const needs = others.filter((e) => NEEDS_YOU.has(e.state));
     const rest = others.filter((e) => !NEEDS_YOU.has(e.state));

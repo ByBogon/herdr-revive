@@ -326,3 +326,93 @@ test("Core sessions qualify for snapshots independently of Remember and fork rec
     argv: ["codex", "fork", rec.session], folder: rec.cwd, place: "right",
   }]]);
 });
+
+test("reboot messages open from home and leave snapshot shortcuts alone", async () => {
+  const { click, key, get, settle, host, view } = mount(Revive, [entry]);
+  key("m");
+  await settle({ pre: "Save", post: "Resume", postOn: true });
+  assert.equal(view.areas.pre.value(), "Save");
+  get("send-pre");
+  key("escape");
+  click("open-messages");
+  click("messages-back");
+  click("snapshot-list");
+  await settle([item]);
+  key("m");
+  get("snapshot-one");
+  assert.equal(view.page, "sessions");
+  assert.equal(host.closed, undefined);
+});
+
+test("Send to all agents sends on the second press, after saving what was just typed", async () => {
+  const { click, key, settle, host, view, cx } = mount(Revive, [entry]);
+  key("m");
+  await settle({ pre: "Save", post: "Resume", postOn: false });
+  host.holdTimers = true;
+  view.areas.pre.set_value("Save it all.");
+  view.areas.pre.change({}, cx);
+  key("s");
+  assert.equal(host.calls.length, 1, "the first press only arms it");
+  click("send-pre");
+  // Typed after confirming: saved later, but what goes out is what was confirmed.
+  view.areas.pre.set_value("Save it all, now.");
+  view.areas.pre.change({}, cx);
+  await settle({ pre: "Save it all.", post: "Resume", postOn: false }, { sent: [{ terminal: "t1", agent: "claude" }], failed: [] });
+  assert.deepEqual(host.calls.slice(1), [["messages", "set", "--pre", "Save it all, now."], ["broadcast", "--text", "Save it all."]]);
+  assert.equal(view.action, null);
+  assert.match(view.note.text, /Sent to 1 agent/);
+});
+
+test("a save that fails keeps the edit pending and stops the toggle", async () => {
+  const { click, key, settle, host, view, cx } = mount(Revive, [entry]);
+  key("m");
+  await settle({ pre: "Save", post: "Resume", postOn: false });
+  host.holdTimers = true;
+  view.areas.post.set_value("Back.");
+  view.areas.post.change({}, cx);
+  click("post-on");
+  await settle(new Error("disk full"));
+  assert.deepEqual(host.calls.slice(1), [["messages", "set", "--post", "Back."]], "the toggle wasn't sent");
+  assert.equal(view.msgs.postOn, false);
+  assert.equal(view.msgs.post, "Back.");
+  assert.match(view.note.text, /Not saved: disk full/);
+  // The next try writes the edit, then the toggle.
+  click("post-on");
+  await settle({ pre: "Save", post: "Back.", postOn: false }, { pre: "Save", post: "Back.", postOn: true });
+  assert.deepEqual(host.calls.slice(2), [["messages", "set", "--post", "Back."], ["messages", "set", "--post-on", "on"]]);
+  assert.equal(view.msgs.postOn, true);
+});
+
+test("a held S, or an edit after the first press, doesn't confirm the send", async () => {
+  const { key, render, settle, host, view, cx } = mount(Revive, [entry]);
+  key("m");
+  await settle({ pre: "Save", post: "Resume", postOn: false });
+  host.holdTimers = true;
+  key("s");
+  render().keyDown({ key: "s", is_held: true }, cx);
+  assert.equal(view.confirmSend, true, "still only armed");
+  view.areas.pre.set_value("Save more.");
+  view.areas.pre.change({}, cx);
+  assert.equal(view.confirmSend, false, "the message changed: confirm again");
+  key("s");
+  // The first arming's timer runs out; it doesn't disarm the newer one, whose own timer does.
+  const [first, ...rest] = host.timers.filter((fn) => !String(fn).includes("saveGen"));
+  first();
+  assert.equal(view.confirmSend, true);
+  rest.at(-1)();
+  assert.equal(view.confirmSend, false);
+  assert.equal(host.calls.filter((c) => c[0] === "broadcast").length, 0);
+});
+
+test("a reset that waited its turn is dropped if the message was typed in since", async () => {
+  const { click, key, settle, host, view, cx } = mount(Revive, [entry]);
+  key("m");
+  await settle({ pre: "Save", post: "Resume", postOn: false, defaults: { pre: "Default", post: "Resume" } });
+  host.holdTimers = true;
+  click("reset-pre");
+  view.areas.pre.set_value("Mine.");
+  view.areas.pre.change({}, cx);
+  await settle({ pre: "Mine.", post: "Resume", postOn: false });
+  assert.deepEqual(host.calls.slice(1), [["messages", "set", "--pre", "Mine."]], "no reset sent");
+  assert.equal(view.msgs.pre, "Mine.");
+});

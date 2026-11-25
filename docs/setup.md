@@ -61,6 +61,8 @@ Open Revive with the agent's terminal focused.
 | `W` | Preview a worktree fork or review a saved request when indicated |
 | `Enter` | Resume the focused terminal's session |
 | `R` | Refresh home, Recovery, the snapshot list or snapshot details |
+| `M` | Open Reboot messages |
+| `S` | On Reboot messages, send the pre-reboot message (press twice) |
 | `Esc` | Go back or close the dialog |
 
 ## Verify the installation
@@ -205,4 +207,6 @@ node ~/.config/herdr-app/mods/revive/revive.mjs uninstall
 ```
 
 Then remove the Revive shortcut from `~/.config/herdr-app/keys.json` and the
-installed mod folder from `~/.config/herdr-app/mods/`.
+installed mod folder from `~/.config/herdr-app/mods/`. Your reboot messages stay in
+`~/.local/state/herdr-revive/messages.json` (under `$XDG_STATE_HOME` if set); delete it
+too to forget them.

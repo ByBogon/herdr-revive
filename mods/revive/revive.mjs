@@ -28,6 +28,10 @@
 //   revive.mjs install [--zsh] [--bash] [--no-shell] [--no-codex] [--no-pi] [--no-omp] [--no-droid] [--no-cursor] [--no-copilot] [--no-agy] [--no-muse]
 //   revive.mjs uninstall
 //   revive.mjs doctor             what is installed, as JSON
+//   revive.mjs messages [set [--pre TEXT] [--post TEXT] [--post-on on|off] [--reset pre|post]]
+//                                 the reboot messages, as JSON; set changes them
+//   revive.mjs broadcast [--text TEXT]
+//                                 type the pre-reboot message (or TEXT) into every running agent
 //
 // Hooks never fail an agent: every error is swallowed and the exit code is 0.
 
@@ -42,7 +46,7 @@ import { promisify } from "node:util";
 import {
   AGENTS, agentKey, carriedFlags, safeFlags, attendedFlags, restores, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs, forgetArgs, recordArgs,
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
-  canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession, command,
+  canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession, command, greetsInline, typingAgentKey,
 } from "./lib/core.js";
 import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSessionFiles, findSession, savedCodexFork, sessionDir, snapshotSessionOnDisk } from "./lib/sessions.js";
 import { canStartWorktree, inspectWorktree, reconcileWorktree, submitWorktreeOperation } from "./lib/worktree.js";
@@ -54,6 +58,7 @@ import {
   snapshotFolder, snapshotId, terminalAddress, validateSnapshotName, workspaceLabel, reserveOpen, releaseOpen, readyOpen, canSubmit,
   readWorktreeJournal, writeWorktreeJournal,
 } from "./lib/snapshots.js";
+import { DEFAULTS, bootTime, greeting, messagesFile, readMessages, writeMessages } from "./lib/messages.js";
 
 const run = promisify(execFile);
 const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
@@ -318,6 +323,9 @@ async function hook(args = []) {
       shell: terminal.pid ?? "",
       since: table.get(terminal.pid)?.since ?? null,
       at: same ? rec.at ?? Date.now() : Date.now(),
+      // Every start, the same session's too: a session resumed outside Revive
+      // after a reboot belongs to this boot (lib/messages.js rebooted).
+      ...bootLabel(),
       foreground: foregroundStamp(terminal.foreground?.pid, table.get(target)?.since),
       ended: null,
       failed: null,
@@ -616,9 +624,94 @@ async function check(args) {
   }
   if (!verdict.go) return;
   if (!hasTranscript(rec)) { debug("the session has no transcript; forgot it"); await label(t, clearArgs()); return; }
+  // After a reboot, and only when turned on: the post-reboot message. Decided
+  // before the resume is marked, which moves the record's time past the boot.
+  // Only where it can go on the resume's command line as the first prompt.
+  const boot = bootTime();
+  let greet = null;
+  try {
+    const chosen = greeting(readMessages(messagesFile()), rec, boot);
+    if (chosen && greetsInline(rec, chosen, { dialect })) greet = chosen;
+    else if (chosen) debug("this resume can't carry the post-reboot message");
+  } catch (e) { debug(`no greeting: ${e?.message ?? e}`); }
   // Mark it first: a second shell started from this one must not resume it again.
-  await label(t, resumedArgs({ pid, since }));
-  process.stdout.write((dialect === "pwsh" ? resumeScriptPwsh(rec, ENGINE) : resumeScript(rec, ENGINE)) + "\n");
+  await label(t, resumedArgs({ pid, since, boot }));
+  const opts = { greeting: greet };
+  process.stdout.write((dialect === "pwsh" ? resumeScriptPwsh(rec, ENGINE) : resumeScript(rec, ENGINE, opts)) + "\n");
+}
+
+// ── reboot messages ─────────────────────────────────────────────────────────
+
+/** `revive.boot` for a record: the boot it was written in, or nothing when the boot time can't be read. */
+const bootLabel = () => {
+  const boot = bootTime();
+  return boot ? { boot } : {};
+};
+
+/**
+ * `hc send` from inside a herdr terminal (the dialog's) delivers the text as
+ * a note from that terminal (`<hc from="t3">…</hc>`): without HC_TERMINAL_ID
+ * it is typed as the person would. Never `--force`: an agent Herdr sees
+ * waiting on a dialog is refused, so Enter doesn't answer its question. `--`:
+ * a message may start with "-", which hc would otherwise read as an option.
+ * 20 s each, all at once: the dialog's engine call has 30 s in all.
+ */
+function sendTyped(t, text) {
+  const { HC_TERMINAL_ID: _, ...env } = process.env;
+  return hc(["send", t, "--", text], env, { timeout: 20_000 });
+}
+const firstLine = (e) => String(e?.stderr || e?.message || e).trim().split("\n")[0];
+
+async function messages(args) {
+  const file = messagesFile();
+  let out = readMessages(file);
+  if (args[0] === "set") {
+    // Flag and value in pairs, in order: a message may itself start with `--`.
+    const usage = "usage: revive.mjs messages set [--pre TEXT] [--post TEXT] [--post-on on|off] [--reset pre|post]";
+    const change = {};
+    for (let i = 1; i < args.length; i += 2) {
+      const [flag, v] = [args[i], args[i + 1]];
+      if (v === undefined) throw new Error(usage);
+      if (flag === "--pre" || flag === "--post") change[flag.slice(2)] = v;
+      else if (flag === "--post-on" && ["on", "off"].includes(v)) change.postOn = v === "on";
+      else if (flag === "--reset" && ["pre", "post"].includes(v)) change[v] = DEFAULTS[v];
+      else throw new Error(usage);
+    }
+    out = writeMessages(file, change);
+  }
+  process.stdout.write(JSON.stringify({ ...out, defaults: DEFAULTS }) + "\n");
+}
+
+/** The agent a live terminal has in front to type into, or null: the agent's own process (lib/core.js typingAgentKey). */
+const typingAgent = (t) => (t.state === "live" && t.foreground?.pid ? typingAgentKey(t.foreground.argv) : null);
+
+/**
+ * The pre-reboot message, typed into every terminal on this computer with an
+ * agent in front, all at once. Another machine's agents aren't rebooting.
+ * `--text`: the message the dialog's person confirmed, rather than the file's
+ * now. Each terminal is looked at again just before typing: the same agent
+ * process must still be in front, or it is skipped. hc reads the foreground
+ * again when it types, so a narrow race remains, as it does for a person.
+ */
+async function broadcast(args = []) {
+  let text = readMessages(messagesFile()).pre;
+  if (args[0] === "--text") {
+    if (typeof args[1] !== "string") throw new Error("usage: revive.mjs broadcast [--text TEXT]");
+    text = args[1];
+  }
+  if (!text.trim()) throw new Error("The pre-reboot message is empty.");
+  const targets = (await listTerminals({ localOnly: true }))
+    .map((t) => ({ terminal: t.address, agent: typingAgent(t), pid: t.foreground?.pid }))
+    .filter((x) => x.agent);
+  const results = await Promise.all(targets.map(async ({ pid, ...x }) => {
+    try {
+      const now = await getTerminal(x.terminal);
+      if (typingAgent(now) !== x.agent || now.foreground?.pid !== pid) return { ...x, error: "no longer in front" };
+      await sendTyped(x.terminal, text);
+      return x;
+    } catch (e) { return { ...x, error: firstLine(e) }; }
+  }));
+  process.stdout.write(JSON.stringify({ sent: results.filter((r) => !r.error), failed: results.filter((r) => r.error) }) + "\n");
 }
 
 async function failed() {
@@ -1261,7 +1354,7 @@ async function resume(args, expected = null) {
     await label(t, clearArgs());
     throw new Error("That session never got a message, so there is nothing to resume. Forgot it.");
   }
-  const mark = resumedArgs({ pid: terminal.pid, since: await startOf(terminal.pid) });
+  const mark = resumedArgs({ pid: terminal.pid, since: await startOf(terminal.pid), boot: bootTime() });
   if (!expected) await label(t, mark);
   // Run from inside a herdr terminal, `hc send` delivers the text as a note from
   // that terminal (`<hc from="t3">…</hc>`), which the shell can't run.
@@ -1413,7 +1506,7 @@ async function adoptRunning({ only = null, dry = false } = {}) {
       address: t.address,
       where: t.labels?.where ?? null,
       ...plan,
-      args: plan.fields ? recordArgs(plan.fields, t.labels) : [],
+      args: plan.fields ? recordArgs({ ...plan.fields, ...bootLabel() }, t.labels) : [],
     });
   }
   const taken = new Set(all.map((t) => readRecord(t.labels)?.session).filter(Boolean));
@@ -2305,6 +2398,8 @@ const COMMANDS = {
   install: { run: (a) => install(a) },
   uninstall: { run: (a) => install(a, true) },
   doctor: { run: doctor },
+  messages: { run: messages },
+  broadcast: { run: broadcast },
 };
 
 async function main() {

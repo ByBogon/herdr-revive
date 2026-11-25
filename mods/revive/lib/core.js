@@ -9,7 +9,7 @@
 
 export const PREFIX = "revive.";
 // `ended` is no longer written; it stays here so clearing removes it from older records.
-export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "foreground", "at", "ended", "resumed", "failed", "auto", "restore"];
+export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "foreground", "at", "boot", "ended", "resumed", "failed", "auto", "restore"];
 
 /**
  * How an agent's SessionEnd reason is taken: "ignore" (the same process starts
@@ -200,6 +200,9 @@ export const AGENTS = {
     bin: "claude",
     apps: ["claude-code", "claude"],
     resume: (id, flags) => ["claude", ...flags, "--resume", id],
+    // A first prompt after the options, checked against Claude Code 2.1.346:
+    // `claude [options] [command] [prompt]`.
+    greet: (msg) => [msg],
     fork: (id, flags) => ["claude", ...flags, "--resume", id, "--fork-session"],
     end: claudeEnd,
     env: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"],
@@ -223,6 +226,8 @@ export const AGENTS = {
     bin: "codex",
     apps: ["codex"],
     resume: (id, flags) => ["codex", "resume", ...flags, id],
+    // `codex resume [OPTIONS] [SESSION_ID] [PROMPT]`, checked against codex-cli 0.177.4.
+    greet: (msg) => [msg],
     fork: (id, flags) => ["codex", "fork", ...flags, id],
     worktreeFork: {
       version: "0.177.3",
@@ -394,6 +399,8 @@ export const AGENTS = {
     },
     apps: ["cursor", "cursor-agent"],
     resume: (id, flags) => ["cursor-agent", ...flags, "--resume", id],
+    // `agent [options] [command] [prompt...]`, checked against cursor-agent 2026.04.17.
+    greet: (msg) => [msg],
     fork: null,
     // completed: the CLI's normal end; user_close: the IDE's. Anything else
     // (aborted, error, window_close) is kept, to be offered back. Checked with
@@ -488,6 +495,9 @@ export const AGENTS = {
     apps: ["antigravity", "agy", "antigravity-cli"],
     argv0Only: true,
     resume: (id, flags) => ["agy", ...flags, "--conversation", id],
+    // An initial prompt that keeps the session interactive (`--print` would end it),
+    // checked against Antigravity CLI 1.5.30.
+    greet: (msg) => ["--prompt-interactive", msg],
     fork: null,
     end: () => "keep",
     env: [],
@@ -673,6 +683,52 @@ export function agentKey(app, argv = []) {
       const firstOnly = agent.argv0Only || (agent.interpreterOnly && !INTERPRETERS.includes(base(argv[0])));
       if (isBin(agent, word) && !(i > 0 && firstOnly)) return key;
     }
+  }
+  return null;
+}
+
+/**
+ * The agent a foreground command line runs, for typing into it: the agent's
+ * own program, or an interpreter running it (`node …/bin/codex`). Not a word
+ * in another program's arguments (`vim claude`, `ssh codex`), not a status
+ * report alone, and not a one-shot run (`claude -p`, `codex exec`), which
+ * reads no input.
+ */
+export function typingAgentKey(argv = []) {
+  if (!Array.isArray(argv) || !argv.length) return null;
+  const words = argv.map(String);
+  const interpreted = INTERPRETERS.includes(base(words[0]));
+  const key = agentKey(null, interpreted ? words.slice(0, 2) : words.slice(0, 1));
+  if (!key || isOneShot(key, words)) return null;
+  // Cursor's own install runs `node …/cursor-agent/…/index.js`; any folder named cursor isn't enough.
+  if (key === "cursor" && interpreted && !dirsOf(words[1]).some((d) => /^cursor-agent$/i.test(d))) return null;
+  const sub = NOT_CHAT[key] && firstWord(key, words.slice(argsStart(key, words)));
+  return sub && NOT_CHAT[key].includes(sub) ? null : key;
+}
+
+/**
+ * Subcommands that run something other than the chat (a login, an MCP or app
+ * server, a settings tool), from each agent's `--help`: Claude Code 2.1.346,
+ * codex-cli 0.177.4 (and its older `mcp-server`), cursor-agent 2026.04.17.
+ * Codex's and Cursor's `resume` and `fork` are the chat, so they aren't here.
+ */
+const NOT_CHAT = {
+  claude: ["accept-program", "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "logs", "mcp",
+    "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill", "ultrareview", "update", "upgrade"],
+  codex: ["agents", "exec", "e", "review", "login", "logout", "mcp", "mcp-server", "plugin", "app-server", "remote-control", "app",
+    "completion", "update", "doctor", "sandbox", "debug", "archive", "delete", "migrate-rollouts", "migrate-nfs-db", "unarchive",
+    "exec-server", "features", "help", "apply", "a"],
+  cursor: ["install-shell-integration", "uninstall-shell-integration", "login", "disable", "logout", "mcp", "status", "whoami",
+    "models", "about", "update", "create-chat", "generate-rule", "rule", "prompts", "ls", "help"],
+};
+
+/** The first word after an agent's flags: its subcommand, if it has one. Codex's value flags take the next word. */
+function firstWord(key, args) {
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (word === "--") return null;
+    if (key === "codex" && CODEX_VALUE_FLAGS.has(word)) { i++; continue; }
+    if (!word.startsWith("-")) return word;
   }
   return null;
 }
@@ -940,13 +996,28 @@ export const shortId = (id) => (id ? String(id).slice(0, 8) : "");
  * The command line that resumes or forks a session. `unattended`: for an
  * automatic resume, without the flags that lift approvals or the sandbox.
  */
-export function command(rec, kind = "resume", { unattended = false } = {}) {
+export function command(rec, kind = "resume", { unattended = false, greeting = null } = {}) {
   const agent = AGENTS[rec?.agent];
+  const greets = kind === "resume" && unattended && greetsInline(rec, greeting);
   if (kind === "resume" && restores(rec)) kind = "restore";
   if (!agent || typeof agent[kind] !== "function" || !validId(rec.session)) return null;
   const flags = safeFlags(rec.agent, rec.flags ?? []);
   // No variables: a resume runs with the shell's own (see `needs`).
-  return agent[kind](rec.session, unattended ? attendedFlags(rec.agent, flags).kept : flags);
+  const argv = agent[kind](rec.session, unattended ? attendedFlags(rec.agent, flags).kept : flags);
+  return greets ? [...argv, ...agent.greet(greeting)] : argv;
+}
+
+/**
+ * Whether the post-reboot message can go on the resume command line as the
+ * agent's first prompt, the only way it is given. Not for an agent without
+ * one (`greet`), an omp restore (no prompt there), a message that would read
+ * as a flag, or PowerShell, whose quoting of a native command's arguments
+ * differs between versions: those resume without it.
+ */
+export function greetsInline(rec, msg, { dialect = "posix" } = {}) {
+  if (typeof msg !== "string" || !msg.trim() || msg.trimStart().startsWith("-")) return false;
+  if (dialectOf(dialect) === "pwsh" || restores(rec)) return false;
+  return typeof AGENTS[rec?.agent]?.greet === "function";
 }
 
 /**
@@ -1010,6 +1081,9 @@ export function shQuote(word) {
 }
 
 export const shJoin = (argv) => argv.map(shQuote).join(" ");
+
+/** Always in single quotes, for text no shell may expand. */
+export const sqQuote = (word) => `'${String(word).replace(/'/g, `'\\''`)}'`;
 
 /**
  * One word for PowerShell, quoted only when it needs to be. In a single-quoted
@@ -1114,6 +1188,7 @@ export function readRecord(labels) {
     since: get("since") || null,
     foreground: get("foreground") || null,
     at: num(get("at")),
+    boot: num(get("boot")),
     resumed: num(get("resumed")),
     failed: num(get("failed")),
     auto: get("auto") !== "off",
@@ -1140,8 +1215,8 @@ export function recordArgs(fields, labels) {
  * program now, and when. Written before the agent starts, so a second shell
  * can't resume the same session again.
  */
-export const resumedArgs = ({ pid, since, now = Date.now() }) =>
-  labelArgs({ shell: pid, since, resumed: now, failed: null, ended: null });
+export const resumedArgs = ({ pid, since, now = Date.now(), boot = null }) =>
+  labelArgs({ shell: pid, since, resumed: now, failed: null, ended: null, ...(boot ? { boot } : {}) });
 
 /** The labels that are the person's choice for that terminal, not part of a session. */
 const CHOICES = ["auto", "restore"];
@@ -1208,15 +1283,20 @@ export function shouldResume(rec, { pid, since = null, shellPid, env = {} }) {
  * PowerShell line carries no REVIVE_RESUME: it has no `VAR=x cmd` form, so
  * resumeScriptPwsh sets and unsets it around the agent instead.
  */
-export function resumeLine(rec, { unattended = false, dialect = "posix" } = {}) {
+export function resumeLine(rec, { unattended = false, dialect = "posix", greeting = null } = {}) {
+  const pwsh = dialectOf(dialect) === "pwsh";
   const argv = command(rec, "resume", { unattended });
   if (!argv) return "";
+  // The greeting is the person's own text: always in single quotes, since
+  // shQuote leaves a plain word bare and zsh expands a bare `=word` or a
+  // global alias. PowerShell never carries it (greetsInline).
+  const greet = !pwsh && unattended && greetsInline(rec, greeting) ? AGENTS[rec.agent].greet(greeting).map(sqQuote) : [];
   if (dialectOf(dialect) === "pwsh") return `${rec.cwd ? `Set-Location -LiteralPath ${psQuote(rec.cwd)}; ` : ""}${psJoin(argv)}`;
   // Only this agent process inherits the original flags, so its SessionStart
   // (and compaction hooks) won't erase the flags omitted from its argv. A
   // later manual launch has its own environment and records its own flags.
   const context = unattended ? `REVIVE_RESUME=${shQuote(JSON.stringify({ agent: rec.agent, session: rec.session, flags: safeFlags(rec.agent, rec.flags ?? []) }))} ` : "";
-  return `${rec.cwd ? `cd -- ${shQuote(rec.cwd)} && ` : ""}${context}${shJoin(argv)}`;
+  return `${rec.cwd ? `cd -- ${shQuote(rec.cwd)} && ` : ""}${context}${[shJoin(argv), ...greet].join(" ")}`;
 }
 
 /**
@@ -1228,9 +1308,11 @@ export function resumeLine(rec, { unattended = false, dialect = "posix" } = {}) 
  */
 /** Under the resume note when it restores: it goes on with work, not only the conversation. */
 const RESTORE_NOTE = "  and going on with its unfinished turn (--restore): it may run its tools again";
+/** Under the resume note when the post-reboot message goes with it, as the first prompt. */
+const GREETING_NOTE = "  with the post-reboot message";
 
-export function resumeScript(rec, engine) {
-  const line = resumeLine(rec, { unattended: true });
+export function resumeScript(rec, engine, { greeting = null } = {}) {
+  const line = resumeLine(rec, { unattended: true, greeting });
   if (!line) return "";
   const name = AGENTS[rec.agent].name;
   const { dropped } = attendedFlags(rec.agent, safeFlags(rec.agent, rec.flags ?? []));
@@ -1241,6 +1323,7 @@ export function resumeScript(rec, engine) {
     ["dim", " · REVIVE_AUTO=0 skips this"],
   ])];
   if (restores(rec)) notes.push(printfLine([["caution", RESTORE_NOTE]]));
+  if (greeting && greetsInline(rec, greeting)) notes.push(printfLine([["dim", GREETING_NOTE]]));
   if (dropped.length) {
     notes.push(printfLine([["caution", `  without ${dropped.join(", ")} (only a resume from the Revive dialog keeps ${dropped.length > 1 ? "them" : "it"})`]]));
   }

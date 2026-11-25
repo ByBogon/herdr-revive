@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, chmodSync, realpathSync, symlinkSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, uptime } from "node:os";
 import { join, resolve } from "node:path";
 import { parseProcesses, hasTranscript } from "../mods/revive/revive.mjs";
 import { hookOwner, hookPayload, needsHint, command, readRecord } from "../mods/revive/lib/core.js";
@@ -283,6 +283,9 @@ test("the same session starting again keeps its resumed mark", POSIX_HARNESS, ()
   const got = set(calls());
   assert.ok(!Object.hasOwn(got, "revive.resumed"), "don't overwrite a newer mark from the dashboard");
   assert.equal(got["revive.at"], "5");
+  // Its boot moves on, though: started again after a reboot, it belongs to this boot.
+  const boot = Date.now() - uptime() * 1000;
+  assert.ok(Math.abs(Number(got["revive.boot"]) - boot) < 5000, got["revive.boot"]);
 });
 
 test("a new session starts without a resumed mark", POSIX_HARNESS, () => {
