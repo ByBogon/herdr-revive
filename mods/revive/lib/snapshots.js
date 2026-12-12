@@ -78,6 +78,7 @@ const stateDir = () => {
 const win = process.platform === "win32";
 const WIN_PRIVATE = `
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $p = $env:REVIVE_SNAPSHOT_PATH
 $target = $env:REVIVE_SNAPSHOT_TARGET -eq '1'
 $depth = 0
@@ -102,7 +103,8 @@ while ($p) {
     if ($ace.AceQualifier -ne 'AccessAllowed' -or $trusted -contains $ace.SecurityIdentifier.Value) { continue }
     if ($target -and $ace.AccessMask) { Reject 'shared target' }
     # Ancestor rights that let another user replace a path or change its ACL.
-    if (!($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) -and
+    # Windows PowerShell 5.1 cannot apply -band directly to the byte-backed AceFlags enum.
+    if (!([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) -and
         ($ace.AccessMask -band 0x500D0040)) { Reject "ancestor rights $($ace.AccessMask)" }
   }
   $target = $false

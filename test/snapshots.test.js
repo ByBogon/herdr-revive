@@ -459,6 +459,7 @@ test("snapshot storage rejects a shared Windows state directory", { skip: !WINDO
   execFileSync(icacls, [state, "/grant", "*S-1-1-0:M"]);
   const r = list();
   assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /depth 2 failed \(ancestor rights /);
   assert.match(r.stderr, /snapshot directory is not private/i);
 });
 
