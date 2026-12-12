@@ -212,7 +212,8 @@ A session is remembered as labels on its herdr-core terminal:
 | `revive.transcript` | pi and omp only: the session file the agent named |
 | `revive.shell` | The pid of the terminal's program when the session started or was resumed |
 | `revive.since` | That program's start time (`ps -o lstart`; on Windows `Win32_Process.CreationDate`), so a new shell that got an old pid after a reboot is still new |
-| `revive.at` | When it was recorded (ms) |
+| `revive.foreground` | Foreground PID and process start time, refreshed on each recorded start or adoption |
+| `revive.at` | When the session was first recorded (ms) |
 | `revive.resumed` | When Revive last resumed it (ms); kept until a new session starts |
 | `revive.failed` | When a resume gave up within 15 seconds (ms) |
 | `revive.auto` | `off` turns automatic resume off for this terminal; kept across sessions |

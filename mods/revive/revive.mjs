@@ -226,6 +226,9 @@ const hintOf = (args) => {
   return i >= 0 && Object.prototype.hasOwnProperty.call(AGENTS, args[i + 1]) ? args[i + 1] : null;
 };
 
+// The shell may outlive several agents and a PID can be reused after a restart.
+const foregroundStamp = (pid, since) => pid && since ? `${pid}:${since}` : null;
+
 async function hook(args = []) {
   // REVIVE_DEBUG=1 in the agent's environment: why a hook recorded nothing, on stderr.
   const skip = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive hook: ${why}\n`); };
@@ -309,6 +312,7 @@ async function hook(args = []) {
       shell: terminal.pid ?? "",
       since: table.get(terminal.pid)?.since ?? null,
       at: same ? rec.at ?? Date.now() : Date.now(),
+      foreground: foregroundStamp(terminal.foreground?.pid, table.get(target)?.since),
       ended: null,
       failed: null,
       // The same session starting again (a resume, a compaction) keeps its
@@ -677,9 +681,17 @@ function currentIdentity(t, agent, rec, since) {
     const found = findSession(agent, { pid });
     if (found) return found;
   }
-  const started = startMs(since);
   const remembered = rec?.agent === agent ? rec.session : null;
-  if (remembered && started !== null && rec.at >= started) return remembered;
+  if (remembered) {
+    // SessionStart refreshes the foreground on resume. Older records only
+    // have the time the session was first recorded.
+    if (rec.foreground) {
+      if (rec.foreground === foregroundStamp(pid, since)) return remembered;
+    } else {
+      const started = startMs(since);
+      if (started !== null && rec.at >= started) return remembered;
+    }
+  }
   const argv = t.foreground?.argv ?? [];
   const selector = AGENTS[agent]?.resume?.("id", [])?.at(-2);
   const index = argv.lastIndexOf(selector);
@@ -1037,6 +1049,7 @@ function adoption(t, procs) {
       shell: t.pid ?? "",
       since: procs.get(t.pid)?.since ?? null,
       at: Date.now(),
+      foreground: foregroundStamp(t.foreground.pid, procs.get(t.foreground.pid)?.since),
       ended: null,
       failed: null,
       resumed: null,

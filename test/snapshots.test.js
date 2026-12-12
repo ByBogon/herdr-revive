@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawnSync, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { claudeProject, sessionDir, agentDirs } from "../mods/revive/lib/sessions.js";
@@ -13,7 +13,7 @@ import { POSIX_HARNESS, WINDOWS } from "./helpers/platform.js";
 
 const engine = resolve("mods/revive/revive.mjs");
 
-test("snapshots outlive terminals, store selected metadata, and recheck each session", POSIX_HARNESS, async (t) => {
+function snapshotHarness(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "revive-snapshots-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -21,17 +21,26 @@ test("snapshots outlive terminals, store selected metadata, and recheck each ses
   const inventory = join(root, "inventory.json");
   const hc = join(root, "hc");
   const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_STATE_HOME: state, REVIVE_HC: hc, PATH: root + delimiter + process.env.PATH };
-  for (const k of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET"]) delete env[k];
+  for (const k of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]) delete env[k];
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
   writeFileSync(hc, `#!${process.execPath}
 const fs = require("node:fs");
 const rows = JSON.parse(fs.readFileSync(${JSON.stringify(inventory)}, "utf8"));
 if (process.argv[2] === "ls") console.log(JSON.stringify({ terminals: rows.map(({ address }) => ({ address })) }));
 else if (process.argv[2] === "get") console.log(JSON.stringify(rows.find(({ address }) => address === process.argv[3])));
-else if (process.argv[2] === "label") process.exit(0);
+else if (process.argv[2] === "label") {
+  const { labels } = rows.find(row => row.address === process.argv[3]);
+  for (const arg of process.argv.slice(4)) {
+    const i = arg.indexOf("=");
+    const key = arg.slice(0, i), value = arg.slice(i + 1);
+    if (value) labels[key] = value;
+    else delete labels[key];
+  }
+  fs.writeFileSync(${JSON.stringify(inventory)}, JSON.stringify(rows));
+}
 else process.exit(2);
 `, { mode: 0o700 });
-  for (const bin of ["claude", "codex"]) writeFileSync(join(root, bin), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  for (const bin of ["claude", "codex", "pi", "omp"]) writeFileSync(join(root, bin), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   // The test process stands in for the foreground agent that invokes the hook.
   writeFileSync(join(root, "ps"), `#!/bin/sh
 echo '${process.pid} 1 Sat Oct 31 18:49:55 2026 claude'
@@ -43,6 +52,43 @@ echo '${process.pid} 1 Sat Oct 31 18:49:55 2026 claude'
     return r.stdout && JSON.parse(r.stdout);
   };
 
+  return { root, home, state, inventory, env, git, cli, run };
+}
+
+for (const agent of ["pi", "omp"]) {
+  test(`a restarted ${agent} session is captured and only blocks its own restore`, POSIX_HARNESS, (t) => {
+    const { root, home, inventory, env, run } = snapshotHarness(t);
+    const session = "019abcde-1234-7890-8123-123456789abc";
+    const other = "019abcde-1234-7890-8123-123456789abd";
+    const store = join(home, "." + agent, "agent", "sessions", "--" + root.slice(1).replaceAll("/", "-") + "--");
+    mkdirSync(store, { recursive: true });
+    for (const id of [session, other]) {
+      writeFileSync(join(store, `test_${id}.jsonl`), JSON.stringify({ type: "session", id, cwd: root }) + "\n");
+    }
+    const terminal = (address, id) => ({
+      state: "live", address, cwd: root, pid: process.pid,
+      labels: { "revive.agent": agent, "revive.session": id, "revive.cwd": root, "revive.at": "5" },
+    });
+    // Both agents rename the foreground process, hiding the resume selector.
+    const live = { ...terminal("t1", session), foreground: { pid: process.pid, argv: [agent], cwd: root } };
+    writeFileSync(inventory, JSON.stringify([live, terminal("t2", other)]));
+    execFileSync(process.execPath, [engine, "hook", "--agent", agent], {
+      env: { ...env, HC_TERMINAL_ID: "t1" },
+      input: JSON.stringify({ hook_event_name: "SessionStart", session_id: session, cwd: root, argv: [agent] }),
+    });
+    assert.equal(JSON.parse(readFileSync(inventory))[0].labels["revive.at"], "5");
+    const saved = run("snapshot-save", "Restarted");
+    assert.deepEqual(saved.entries.map(e => e.session), [session, other]);
+    assert.equal(run("snapshot-prepare", saved.id, "0").reason, "already-running");
+    assert.equal(run("snapshot-prepare", saved.id, "1").argv.at(-1), other);
+    // A new occupant with the same PID has not reported a session yet.
+    writeFileSync(join(root, "ps"), `#!/bin/sh\necho '${process.pid} 1 Sun Nov 1 12:00:00 2026 ${agent}'\n`);
+    assert.equal(run("snapshot-prepare", saved.id, "1").reason, "unknown-live");
+  });
+}
+
+test("snapshots outlive terminals, store selected metadata, and recheck each session", POSIX_HARNESS, async (t) => {
+  const { root, home, state, inventory, env, git, cli, run } = snapshotHarness(t);
   const repo = join(root, "repo");
   const worktree = join(root, "linked");
   const plain = join(root, "plain");
@@ -393,8 +439,11 @@ test("the snapshot allowlist drops privileged options, paths, secrets and unknow
 });
 
 test("snapshot storage rejects a shared Windows state directory", { skip: !WINDOWS }, (t) => {
-  const state = realpathSync(mkdtempSync(join(tmpdir(), "revive-shared-state-")));
+  // The runner's TEMP can be shared. Start with a private tree under the user profile.
+  const state = realpathSync(mkdtempSync(join(homedir(), "revive-shared-state-")));
   t.after(() => rmSync(state, { recursive: true, force: true }));
+  const sid = execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }).match(/S-1-[\d-]+/)[0];
+  execFileSync("icacls.exe", [state, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`]);
   const dir = join(state, "herdr-revive", "snapshots");
   mkdirSync(dir, { recursive: true });
   const list = () => spawnSync(process.execPath, [engine, "snapshot-list"],

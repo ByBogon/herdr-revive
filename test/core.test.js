@@ -150,7 +150,7 @@ test("shell quoting survives the shell", POSIX_HARNESS, () => {
 test("labels read back as a record", () => {
   // `ended` from older versions is read past.
   const rec = readRecord(labels({ agent: "claude", session: ID, cwd: "/w", flags: '["--model","opus"]', shell: 41, at: 5, ended: "other" }));
-  assert.deepEqual(rec, { agent: "claude", session: ID, cwd: "/w", flags: ["--model", "opus"], needs: [], transcript: null, shell: 41, since: null, at: 5, resumed: null, failed: null, auto: true, restore: false });
+  assert.deepEqual(rec, { agent: "claude", session: ID, cwd: "/w", flags: ["--model", "opus"], needs: [], transcript: null, shell: 41, since: null, foreground: null, at: 5, resumed: null, failed: null, auto: true, restore: false });
   assert.equal(readRecord({}), null);
   assert.equal(readRecord(undefined), null);
   assert.deepEqual(readRecord(labels({ session: ID, flags: "{broken" })).flags, []);
@@ -166,6 +166,7 @@ test("label arguments set, and empty values remove", () => {
   assert.deepEqual(labelArgs({ session: ID, ended: null, shell: 3 }), [`revive.session=${ID}`, "revive.ended=", "revive.shell=3"]);
   const cleared = clearArgs();
   assert.ok(cleared.includes("revive.session="));
+  assert.ok(cleared.includes("revive.foreground="));
   assert.ok(!cleared.some((a) => a.startsWith("revive.auto")), "the person's auto choice outlives a session");
   assert.ok(!cleared.some((a) => a.startsWith("revive.restore")), "and so does the restore choice");
 });

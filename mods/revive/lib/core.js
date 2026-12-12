@@ -9,7 +9,7 @@
 
 export const PREFIX = "revive.";
 // `ended` is no longer written; it stays here so clearing removes it from older records.
-export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "at", "ended", "resumed", "failed", "auto", "restore"];
+export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "foreground", "at", "ended", "resumed", "failed", "auto", "restore"];
 
 /**
  * How an agent's SessionEnd reason is taken: "ignore" (the same process starts
@@ -1106,6 +1106,7 @@ export function readRecord(labels) {
     transcript: get("transcript") || null,
     shell: num(get("shell")),
     since: get("since") || null,
+    foreground: get("foreground") || null,
     at: num(get("at")),
     resumed: num(get("resumed")),
     failed: num(get("failed")),
