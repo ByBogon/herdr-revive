@@ -80,27 +80,33 @@ const WIN_PRIVATE = `
 $ErrorActionPreference = 'Stop'
 $p = $env:REVIVE_SNAPSHOT_PATH
 $target = $env:REVIVE_SNAPSHOT_TARGET -eq '1'
+$depth = 0
+function Reject($reason) {
+  [Console]::Error.WriteLine("Snapshot ACL check at depth $depth failed ($reason)")
+  exit 1
+}
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 # Current user, SYSTEM, Administrators and the Windows servicing account.
 $trusted = @($me, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($p)).DriveType -ne 'Fixed') { exit 1 }
+if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($p)).DriveType -ne 'Fixed') { Reject 'drive' }
 while ($p) {
   $item = Get-Item -LiteralPath $p -Force
-  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Reject 'reparse point' }
   $acl = Get-Acl -LiteralPath $p
   $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-  if ($trusted -notcontains $owner) { exit 1 }
+  if ($trusted -notcontains $owner) { Reject 'owner' }
   $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-  if ($null -eq $descriptor.DiscretionaryAcl) { exit 1 }
+  if ($null -eq $descriptor.DiscretionaryAcl) { Reject 'missing DACL' }
   foreach ($ace in $descriptor.DiscretionaryAcl) {
-    if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback) { exit 1 }
+    if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback) { Reject 'unsupported ACE' }
     if ($ace.AceQualifier -ne 'AccessAllowed' -or $trusted -contains $ace.SecurityIdentifier.Value) { continue }
-    if ($target -and $ace.AccessMask) { exit 1 }
+    if ($target -and $ace.AccessMask) { Reject 'shared target' }
     # Ancestor rights that let another user replace a path or change its ACL.
     if (!($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) -and
-        ($ace.AccessMask -band 0x500D0040)) { exit 1 }
+        ($ace.AccessMask -band 0x500D0040)) { Reject "ancestor rights $($ace.AccessMask)" }
   }
   $target = $false
+  $depth++
   $p = [IO.Path]::GetDirectoryName($p)
 }
 `;
@@ -111,7 +117,7 @@ function privateWindowsPath(path, target = true) {
     execFileSync(join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
       ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(WIN_PRIVATE, "utf16le").toString("base64")], {
         env: { ...process.env, REVIVE_SNAPSHOT_PATH: path, REVIVE_SNAPSHOT_TARGET: target ? "1" : "0" },
-        stdio: "ignore", windowsHide: true, timeout: 15_000,
+        stdio: ["ignore", "ignore", process.env.REVIVE_DEBUG ? "inherit" : "ignore"], windowsHide: true, timeout: 15_000,
       });
     return true;
   } catch { return false; }

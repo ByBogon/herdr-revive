@@ -451,7 +451,7 @@ test("snapshot storage rejects a shared Windows state directory", { skip: !WINDO
   const dir = join(state, "herdr-revive", "snapshots");
   mkdirSync(dir, { recursive: true });
   const list = () => spawnSync(process.execPath, [engine, "snapshot-list"],
-    { encoding: "utf8", env: { ...process.env, XDG_STATE_HOME: state } });
+    { encoding: "utf8", env: { ...process.env, XDG_STATE_HOME: state, REVIVE_DEBUG: "1" } });
   const before = list();
   assert.equal(before.status, 0, before.stderr);
   assert.deepEqual(JSON.parse(before.stdout), []);
