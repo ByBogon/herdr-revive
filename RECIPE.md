@@ -620,3 +620,63 @@ when another tool reformatted it or added its own groups after Revive's: other t
 own Codex integration among them) rewrite `~/.codex/hooks.json` too. Each hook has a
 10 second timeout, except Codex's `SessionEnd`, which gets 3: Codex clamps it to 3 and
 warns at every start about anything longer.
+
+
+## Session snapshots
+
+The Revive dialog's **Snapshots** view is available even with an empty terminal list.
+**Save snapshot** captures remembered local records using the same live terminal
+inventory as `list`. Discovered sessions enter a snapshot only after **Remember**.
+The snapshot commands are separate from hooks, shell startup, Resume, and Fork.
+
+- `snapshot-save NAME`, `snapshot-list`, `snapshot-show ID`, and `snapshot-delete ID`
+  operate on versioned JSON under `$XDG_STATE_HOME/herdr-revive/snapshots` (default
+  `~/.local/state/herdr-revive/snapshots`). Relative XDG paths use that default.
+  Random UUIDs name individual files. Writes
+  use a private temporary file and atomic rename. POSIX snapshots and their directory
+  use modes 0600 and 0700. Parent directories must protect their children from
+  replacement by other users. On native Windows, the snapshot directory, signing key,
+  and snapshot files restrict ownership and access to the current user and
+  trusted Windows system principals. Revive also checks the parent
+  path for ACLs that would allow other users to replace part of it.
+- The file includes the name, creation time and session rows. Each row contains
+  validated identity, folder, allowlisted options, optional terminal/workspace and
+  Git context, and an eligibility reason. Git context is captured with read-only
+  commands in the vetted folder, including the worktree root and branch or detached
+  HEAD. Restore issues no Git commands.
+- A per-installation local key authenticates the file so that hand edits to launch
+  metadata fail validation. The signing key and files belong together in the local
+  state directory. A damaged file appears separately in the list and can be deleted.
+  Deleting a snapshot removes only the selected JSON file.
+- `snapshot-prepare ID INDEX` rereads the file and checks the agent's exact local
+  session evidence, the canonical folder and its ownership, CLI availability, and
+  the live inventory before the dialog requests `terminal.open {argv, folder, place: "tab"}`.
+  Restores reuse the recorded session ID. Session options are rebuilt from a dedicated
+  allowlist of exact model identifiers for each agent, effort levels, and supported
+  restrictive switches. Unrecognized model identifiers are omitted.
+  The saved data has no transcript path or text, environment values, shell command,
+  permission override, or omp continuation flag.
+- Duplicate identities, running sessions, and pending open requests are skipped.
+  The dialog adds `--reserve` to claim a private per-session ticket before the
+  inventory check. Until submission completes, a second dialog can see that
+  the request is pending but cannot clear it. The engine owns the ticket during
+  preparation. When checks finish, the dialog has 30 seconds to submit the
+  synchronous terminal.open call. A delayed dialog must recheck. A lost dialog
+  leaves a manually clearable ticket after that window. The dialog calls
+  `snapshot-can-submit ID INDEX TOKEN` to revalidate the file, folder, session,
+  inventory and token. Only the fresh arguments are sent to terminal.open. Sessions
+  started with pi or omp recording extensions disabled are ineligible.
+  The submitting dialog runs
+  `snapshot-ack AGENT SESSION TOKEN` after the host accepts the request.
+  The recording hook releases it after labeling the new terminal.
+  Rejected requests use `snapshot-release AGENT SESSION TOKEN` with the reservation
+  returned by preparation. This releases the matching ticket even if the snapshot
+  has been deleted. A per-session lock serializes acquisition and release. An outstanding request never expires automatically. If startup failed, **Clear pending request** releases only the
+  token shown in the dialog. The recording hook also clears pending state.
+  A crashed lock owner is detected by PID on the next request.
+  Each retry checks live agents. Current Claude process records and fresh
+  session hooks take precedence over startup arguments. Claude and Codex resumes selected by name or without a thread
+  UUID use the recorded or discovered live identity. Claude and Grok fork
+  launches use that identity too, since their resume selector names the parent.
+  The dialog reports open errors per session and labels an acknowledged request
+  as unconfirmed until the session is visible.

@@ -7,12 +7,12 @@
 // work while this dialog, and the app, are closed.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, Input, InputState } from "gpui-base";
 import { run, theme, focused, home, props, closeOverlay, notify, shared, setShared } from "herdr";
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
 import { updater, VERSION, PROMPT, RELEASES } from "./lib/update.js";
-import { engineRunner, onWindows as runtimeWindows } from "./lib/runtime.js";
+import { engineRunner, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
  * Whether `herdr-app check` is loading the dialog: `init()` runs for real
@@ -94,6 +94,39 @@ const NOT_RECORDED = "Not recorded when it started (before Revive was installed,
 const NO_MESSAGE_UNRECORDED = "This session has no message yet, so there is nothing to fork or remember. Send it one first.";
 
 const engine = engineRunner(herdr);
+const snapshotMessages = {
+  "invalid-session": "Skipped · Unknown agent or invalid session ID",
+  "unsafe-folder": "Skipped · Folder missing, changed, or unsafe",
+  "extra-environment": "Skipped · Requires a custom environment or session folder",
+  "unverified-store": "Skipped · Revive can't verify this agent's local session store",
+  "missing-session": "Skipped · Local session data unavailable",
+  "missing-agent": "Skipped · Agent CLI unavailable",
+  "unknown-live": "Skipped · Cannot identify another running session of this agent",
+  "extension-disabled": "Skipped · The recording extension was disabled",
+  superseded: "Skipped · The open request is no longer current",
+  "already-running": "Skipped · Session already running",
+  duplicate: "Skipped · Duplicate session in this snapshot",
+  pending: "Skipped · An open request is still pending",
+  expired: "Skipped · The dialog was delayed. Restore again to retry.",
+  "ack-failed": "Open requested · Couldn't update the pending request",
+  "release-failed": "Open skipped or rejected · Couldn't clear the request",
+  cleared: "Reservation cleared · Restore checks running sessions again",
+  "remote-space": "Skipped · Switch to a local space to restore",
+  requested: "Open requested · Agent startup is unconfirmed",
+  "open-failed": "Failed · Herdr rejected the terminal request",
+  "check-failed": "Failed · Couldn't verify the snapshot or terminal inventory",
+};
+const localSpace = () => {
+  const focus = focused();
+  if (focus?.terminal?.includes("/") || focus?.space?.includes("/")) return false;
+  return !herdr.spaces?.().find((space) => space.active)?.machine;
+};
+
+async function snapshotEngine(command, ...args) {
+  const r = await engine([command, ...args]);
+  if (!r.ok) throw new Error(r.error);
+  return r.out.trim() ? JSON.parse(r.out) : null;
+}
 
 // ── pieces ──────────────────────────────────────────────────────────────────
 
@@ -178,6 +211,10 @@ export default class Revive extends View {
     this.note = null;
     this.busy = false;
     this.programs = {};
+    this.snapshotView = null;
+    this.snapshotBusy = false;
+    this.snapshotNote = null;
+    this.snapshotResults = [];
     this.focus = focused()?.terminal ?? null;
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -332,10 +369,178 @@ export default class Revive extends View {
     });
   }
 
+  snapshotAction(cx, fallback, action) {
+    if (this.snapshotBusy) return;
+    this.snapshotBusy = true;
+    this.snapshotNote = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try { await action(cx); }
+      catch { this.snapshotNote = fallback; }
+      finally { this.snapshotBusy = false; cx.notify(); }
+    });
+  }
+
+  showSnapshots(cx) {
+    this.snapshotView = "list";
+    this.snapshots = [];
+    this.snapshotAction(cx, "Couldn't read local snapshots.", async () => {
+      this.snapshots = await snapshotEngine("snapshot-list");
+    });
+  }
+
+  nameSnapshot(cx) {
+    if (this.snapshotBusy) return;
+    this.snapshotView = "name";
+    this.snapshotNote = null;
+    if (!this.snapshotName) {
+      this.snapshotName = InputState.new({ placeholder: "Snapshot name" });
+      this.snapshotName.on("submit", (_e, cx) => this.saveSnapshot(cx));
+    }
+    this.snapshotName.set_value("");
+    cx.notify();
+    cx.timer.after(0, () => {
+      if (this.snapshotView === "name") this.snapshotName.focus();
+    });
+  }
+
+  saveSnapshot(cx) {
+    const name = this.snapshotName.value().trim();
+    if (!name || name.length > 80 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)) {
+      this.snapshotNote = "Enter a snapshot name of 1–80 characters.";
+      cx.notify();
+      return;
+    }
+    this.snapshotAction(cx, "Couldn't save a snapshot. Check that remembered sessions and local state are available.", async () => {
+      this.snapshot = await snapshotEngine("snapshot-save", name);
+      this.snapshotResults = [];
+      this.snapshotView = "detail";
+      this.handle.focus();
+    });
+  }
+
+  showSnapshot(id, cx) {
+    this.snapshotAction(cx, "This snapshot is missing, damaged, or has been edited.", async () => {
+      this.snapshot = await snapshotEngine("snapshot-show", id);
+      this.snapshotResults = [];
+      this.snapshotView = "detail";
+    });
+  }
+
+  deleteSnapshot(id, cx) {
+    this.snapshotAction(cx, "Couldn't delete the snapshot.", async () => {
+      await snapshotEngine("snapshot-delete", id);
+      this.snapshotView = "list";
+      this.snapshots = [];
+      try { this.snapshots = await snapshotEngine("snapshot-list"); }
+      catch { this.snapshotNote = "Snapshot deleted. Couldn't refresh the list."; }
+    });
+  }
+
+  clearPending(index, cx) {
+    const { agent, session } = this.snapshot.entries[index];
+    const token = this.snapshotTokens[index];
+    this.snapshotAction(cx, "Couldn't clear the pending request. Try again.", async () => {
+      const result = await snapshotEngine("snapshot-release", agent, session, token);
+      this.snapshotTokens[index] = null;
+      if (result.status === "replaced") {
+        this.snapshotNote = "A newer request is pending. Restore again to check its status.";
+      } else this.snapshotResults[index] = "cleared";
+    });
+  }
+
+  restoreSelectedSnapshot(cx) {
+    if (this.snapshotBusy) return;
+    this.snapshotResults = [];
+    this.snapshotTokens = [];
+    this.snapshotAction(cx, "Couldn't restore the snapshot.", async (cx) => {
+      await restoreSnapshot(this.snapshot, {
+        prepare: (id, index) => snapshotEngine("snapshot-prepare", id, String(index), "--reserve"),
+        canSubmit: (id, index, token) => snapshotEngine("snapshot-can-submit", id, String(index), token),
+        acknowledge: (agent, session, token) => snapshotEngine("snapshot-ack", agent, session, token),
+        release: (agent, session, token) => snapshotEngine("snapshot-release", agent, session, token),
+        open: (request) => run("terminal.open", request),
+        local: localSpace,
+        onResult: (index, result, token) => {
+          this.snapshotResults[index] = result;
+          this.snapshotTokens[index] = token;
+          cx.notify();
+        },
+      });
+    });
+  }
+
+  backFromSnapshot(cx) {
+    if (this.snapshotBusy) return;
+    if (this.snapshotView === "detail") { this.showSnapshots(cx); return; }
+    this.snapshotView = null;
+    this.snapshotNote = null;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  snapshotPanel(t) {
+    const busy = this.snapshotBusy;
+    const panel = v_flex().id("revive-snapshots").max_h(listMaxH(0) ?? 450).overflow_y_scroll()
+      .p(20).gap(12);
+    const heading = (text) => div().font_semibold().text_color(t.foreground).child(text);
+    const text = (value) => div().text_size(12).text_color(t.muted).child(value);
+    const action = (id, label, handler, disabled = busy) => button(t, id, label, handler, { small: true, disabled });
+    panel.child(h_flex().items_center().gap(8)
+      .child(action("snapshot-back", this.snapshotView === "detail" ? "Snapshots" : "Back", (_e, cx) => this.backFromSnapshot(cx)))
+      .child(heading("Session Snapshots")));
+    if (this.snapshotNote) panel.child(text(this.snapshotNote));
+    if (this.snapshotView === "name") return panel
+      .child(Input.new(this.snapshotName))
+      .child(action("snapshot-save", busy ? "Saving…" : "Save snapshot", (_e, cx) => this.saveSnapshot(cx)));
+    if (this.snapshotView === "list") {
+      panel.child(action("snapshot-new", "Save snapshot", (_e, cx) => this.nameSnapshot(cx),
+        busy || !this.entries.some((entry) => entry.rec && !entry.unrecorded)));
+      if (!this.snapshots.length) panel.child(text(busy ? "Loading…" : "No snapshots saved."));
+      for (const item of this.snapshots) {
+        panel.child(h_flex().items_center().gap(8).p(8).rounded(8).bg(t.raised)
+          .child(v_flex().flex_1().min_w(0)
+            .child(heading(item.invalid ? "Damaged snapshot" : item.name))
+            .child(text(item.invalid ? item.id : `${new Date(item.created).toLocaleString()} · ${item.count} sessions`)))
+          .when(!item.invalid, (row) => row.child(action(`snapshot-${item.id}`, "View", (_e, cx) => this.showSnapshot(item.id, cx))))
+          .child(action(`snapshot-delete-${item.id}`, "Delete", (_e, cx) => this.deleteSnapshot(item.id, cx))));
+      }
+      return panel;
+    }
+    const { id, name, created, entries } = this.snapshot;
+    panel.child(heading(name)).child(text(`${new Date(created).toLocaleString()} · ${entries.length} sessions`))
+      .child(h_flex().gap(8)
+        .child(action("snapshot-restore", busy ? "Restoring…" : "Restore", (_e, cx) => this.restoreSelectedSnapshot(cx), busy || !localSpace()))
+        .child(action("snapshot-delete", "Delete", (_e, cx) => this.deleteSnapshot(id, cx))));
+    if (!localSpace()) panel.child(text("Switch to a local space to restore."));
+    for (const [i, entry] of entries.entries()) {
+      const { agent, session, cwd, terminal, workspace, git, flags, reason } = entry;
+      const context = [terminal, workspace, git?.ref, git?.worktree && `Worktree ${tilde(git.worktree)}`].filter(Boolean);
+      const modelAt = flags.indexOf("--model");
+      const result = this.snapshotResults[i];
+      panel.child(v_flex().gap(3).p(8).rounded(8).bg(t.raised)
+        .child(heading(`${AGENTS[agent]?.name ?? "Unknown agent"}${session ? ` · ${shortId(session)}` : ""}`))
+        .when(Boolean(cwd), (card) => card.child(text(tilde(cwd))))
+        .when(context.length > 0, (card) => card.child(text(context.join(" · "))))
+        .when(modelAt >= 0, (card) => card.child(text(`Model ${flags[modelAt + 1]}`)))
+        .child(text(snapshotMessages[result ?? reason] ?? "Ready to check"))
+        .when(Boolean(result && this.snapshotTokens?.[i]), (card) => card
+          .child(text("Clear only if startup failed. This won't stop a starting agent."))
+          .child(action(`snapshot-clear-${i}`, "Clear pending request", (_e, cx) => this.clearPending(i, cx)))));
+    }
+    return panel;
+  }
+
   key(e, cx) {
     const entry = this.current();
     const k = e.key;
-    if (k === "escape") { cx.stop_propagation(); this.close(); return; }
+    if (k === "escape") {
+      cx.stop_propagation();
+      if (this.snapshotView) this.backFromSnapshot(cx);
+      else this.close();
+      return;
+    }
+    if (this.snapshotView) return;
     if (k === "r") { this.load(cx); return; }
     if (!entry?.rec) return;
     if (entry.state === "running" && canFork(entry.rec.agent)) {
@@ -357,7 +562,9 @@ export default class Revive extends View {
           .child(div().px(6).rounded(6).bg(t.raised).border_1().border_color(t.border)
             .font_family(MONO).text_size(10.5).text_color(t.muted).child(VERSION)))
         .child(div().text_size(12).text_color(t.dim).child("Agent sessions, remembered on their terminals")))
-      .child(button(t, "close", "Esc", () => this.close(), { kind: "outline", small: true }));
+      .when(!this.snapshotView, (row) => row
+        .child(button(t, "snapshot-list", "Snapshots", (_e, cx) => this.showSnapshots(cx), { small: true })))
+      .child(button(t, "close", this.snapshotView ? "Close" : "Esc", () => this.close(), { kind: "outline", small: true, disabled: this.snapshotBusy }));
   }
 
   /**
@@ -594,6 +801,8 @@ export default class Revive extends View {
 
   render(cx) {
     const t = theme();
+    if (this.snapshotView) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .w_full().bg(t.popover).child(this.header(t)).child(this.snapshotPanel(t));
     const others = this.entries.filter((e) => e.rec && e.address !== this.focus);
     const needs = others.filter((e) => NEEDS_YOU.has(e.state));
     const rest = others.filter((e) => !NEEDS_YOU.has(e.state));
