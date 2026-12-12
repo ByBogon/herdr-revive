@@ -442,8 +442,12 @@ test("snapshot storage rejects a shared Windows state directory", { skip: !WINDO
   // The runner's TEMP can be shared. Start with a private tree under the user profile.
   const state = realpathSync(mkdtempSync(join(homedir(), "revive-shared-state-")));
   t.after(() => rmSync(state, { recursive: true, force: true }));
-  const sid = execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }).match(/S-1-[\d-]+/)[0];
-  execFileSync("icacls.exe", [state, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`]);
+  // Git for Windows also ships a whoami.exe with different arguments.
+  const system = join(process.env.SystemRoot, "System32");
+  const icacls = join(system, "icacls.exe");
+  const user = execFileSync(join(system, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" });
+  const sid = user.match(/S-1-[\d-]+/)[0];
+  execFileSync(icacls, [state, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`]);
   const dir = join(state, "herdr-revive", "snapshots");
   mkdirSync(dir, { recursive: true });
   const list = () => spawnSync(process.execPath, [engine, "snapshot-list"],
@@ -452,7 +456,7 @@ test("snapshot storage rejects a shared Windows state directory", { skip: !WINDO
   assert.equal(before.status, 0, before.stderr);
   assert.deepEqual(JSON.parse(before.stdout), []);
   // The snapshot directory itself keeps its original ACL.
-  execFileSync("icacls.exe", [state, "/grant", "*S-1-1-0:M"]);
+  execFileSync(icacls, [state, "/grant", "*S-1-1-0:M"]);
   const r = list();
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /snapshot directory is not private/i);
