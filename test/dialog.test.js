@@ -116,3 +116,32 @@ test("snapshot views ignore home shortcuts and typing r in the name field", asyn
   ui.view.entries = [{ ...entry, state: "interrupted" }];
   await inert("snapshot-restore", ["enter"]);
 });
+
+test("detail keeps Delete outside the scroller, supports Cancel and Escape, then deletes once", async () => {
+  const { render, click, key, settle, get, host, cx } = await detail({
+    ...snapshot, entries: Array(40).fill(rec),
+  });
+  const body = () => get("revive-snapshots-detail");
+  const normalHeight = body().heightLimit;
+  click("snapshot-delete-one");
+  assert.ok(body().scroll);
+  assert.ok(get("confirm-one"));
+  assert.equal(find(body(), "confirm-one"), undefined);
+  assert.ok(body().heightLimit < normalHeight);
+  assert.equal(get("snapshot-restore").pointer, false);
+  click("keep-one");
+  assert.equal(find(render(), "confirm-one"), undefined);
+  click("snapshot-delete-one");
+  key("escape");
+  assert.equal(find(render(), "confirm-one"), undefined);
+  assert.ok(get("snapshot-restore").pointer);
+  click("snapshot-delete-one");
+  const confirm = get("confirm-one");
+  confirm.click({}, cx);
+  confirm.click({}, cx);
+  key("escape");
+  assert.equal(get("keep-one").pointer, false);
+  await settle(null, []);
+  assert.deepEqual(host.calls.slice(2), [["snapshot-delete", "one"], ["snapshot-list"]]);
+  assert.match(labels(get("revive-snapshots-list")), /No snapshots yet/);
+});

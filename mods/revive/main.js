@@ -214,8 +214,8 @@ const panelTitle = (t, glyph, title, subtitle) => h_flex().flex_none().items_cen
     .child(div().truncate().text_size(16).font_semibold().text_color(t.foreground).tooltip(title).child(title))
     .child(div().truncate().text_size(12).text_color(t.muted).child(subtitle)));
 
-const panelBody = id => v_flex().id(id).px(20).py(16).gap(12)
-  .max_h(listMaxH(8) ?? 440).overflow_y_scroll();
+const panelBody = (id, extra = 0) => v_flex().id(id).px(20).py(16).gap(12)
+  .max_h(listMaxH(8 + extra) ?? 440 - extra).overflow_y_scroll();
 const panelFooter = t => h_flex().flex_none().items_center().gap(10).px(20).py(14).bg(t.popover);
 const panelCard = t => v_flex().flex_none().min_w(0).gap(10).p(14).rounded(11).bg(t.raised)
   .border_1().border_color(t.border);
@@ -677,7 +677,8 @@ export default class Revive extends View {
     const busy = this.snapshotBusy;
     const list = this.snapshotView === "list";
     const naming = this.snapshotView === "name";
-    const body = panelBody("revive-snapshots-" + this.snapshotView);
+    const confirming = this.snapshotView === "detail" && this.deleteId === this.snapshot.id;
+    const body = panelBody("revive-snapshots-" + this.snapshotView, confirming ? NOTE_H : 0);
     const footer = panelFooter(t)
       .child(button(t, "snapshot-back", list ? "Back" : "Snapshots", (_e, cx) => this.backFromSnapshot(cx),
         { kind: "ghost", icon: "back", disabled: busy }))
@@ -729,9 +730,10 @@ export default class Revive extends View {
       return panelLayout(t, title, body, footer);
     }
     const { id, name, created, entries } = this.snapshot;
-    const title = panelTitle(t, "layers", name, `${snapshotDate(created)}  ·  ${sessionCount(entries.length)}`)
-      .child(this.snapshotTrash(t, id, name));
-    if (this.deleteId === id) body.child(this.confirmDelete(t, id));
+    const title = v_flex().flex_none()
+      .child(panelTitle(t, "layers", name, `${snapshotDate(created)}  ·  ${sessionCount(entries.length)}`)
+        .child(this.snapshotTrash(t, id, name)))
+      .when(confirming, el => el.child(this.confirmDelete(t, id).px(20).pb(14)));
     if (!localSpace()) body.child(hint(t, "Switch to a local space to restore.", t.ansi3));
     for (const [i, entry] of entries.entries()) body.child(this.snapshotSession(t, entry, i));
     footer.child(button(t, "snapshot-restore", busy ? "Working…" : "Restore snapshot", (_e, cx) => this.restoreSelectedSnapshot(cx),
