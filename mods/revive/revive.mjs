@@ -56,6 +56,7 @@ import {
 } from "./lib/snapshots.js";
 
 const run = promisify(execFile);
+const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
 
 /**
  * Windows: herdr-core starts PowerShell there, there is no `ps`, and folders
@@ -586,7 +587,6 @@ async function check(args) {
   const dialect = args.includes("--dialect") && args[args.indexOf("--dialect") + 1] === "pwsh" ? "pwsh" : "posix";
   const terminal = await getTerminal(t);
   const rec = loadRecord(terminal.labels, terminal.address || t);
-  const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
   // The terminal's own shell is the common case and needs no ps. A shell a
   // wrapper runs as its child is the terminal's too (ownShell).
   const pid = terminal.pid ?? null;
@@ -659,7 +659,7 @@ const NATIVE = Symbol("nativeCodex");
 async function inventoryProcesses(terminals, full = false) {
   const pids = terminals.flatMap(t => [t.pid, t.foreground?.pid]).filter(Boolean);
   const procs = pids.length ? await processes(full ? null : [...new Set(pids)]) : new Map();
-  const lookup = nativeCodexLookup(vetSnapshotFolder);
+  const lookup = nativeCodexLookup(vetSnapshotFolder, debug);
   for (const t of terminals) {
     if (liveAgent(t) !== "codex" || !t.foreground.pid) continue;
     const found = lookup(t, procs.get(t.foreground.pid));
@@ -766,8 +766,13 @@ function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot =
       entry.unrecorded = true;
       // Only a session found for sure can be remembered (`adopt`): false, with
       // why, while Claude Code's start folder can't be told; absent for the others.
-      if (REMEMBERABLE.includes(live)) entry.rememberable = !found.why;
-      if (REMEMBERABLE.includes(live) && found.why) entry.rememberWhy = found.why;
+      if (REMEMBERABLE.includes(live)) {
+        // hc label has no compare-and-set. As in adoption(), preserve even
+        // an older record instead of risking a concurrent SessionStart.
+        const why = readRecord(t.labels) ? "this terminal already remembers another session" : found.why;
+        entry.rememberable = !why;
+        if (why) entry.rememberWhy = why;
+      }
     }
   }
   // An agent running with nothing on record: the dialog still names it, and its folder.
@@ -786,9 +791,9 @@ async function list(args) {
   const entries = terminals.map((t) => describe(t, since(t.pid), focus, since(t.foreground?.pid), procs)).filter((e) => e.rec || e.address === focus);
   // As adopt decides: a session found in two terminals, or already on record
   // in another, can't be remembered from either.
-  const taken = new Set(entries.filter((e) => e.rec && !e.unrecorded).map((e) => e.rec.session));
+  const taken = new Set(terminals.map(t => readRecord(t.labels)?.session).filter(Boolean));
   const seen = new Map();
-  for (const e of entries) if (e.unrecorded) seen.set(e.rec.session, (seen.get(e.rec.session) ?? 0) + 1);
+  for (const e of entries) if (e.rememberable) seen.set(e.rec.session, (seen.get(e.rec.session) ?? 0) + 1);
   for (const e of entries) {
     if (!e.unrecorded || !e.rememberable) continue;
     const why = taken.has(e.rec.session) ? "its session is already remembered in another terminal"
@@ -979,7 +984,7 @@ function worktreeSource(t, rec, procs) {
 // Never use a binary path supplied by a terminal's OSC resume command.
 async function runningStandalone(bin, pid, version) {
   try {
-    const releases = join(homedir(), ".codex", "packages", "standalone", "releases");
+    const releases = join(agentDirs().codex, "packages", "standalone", "releases");
     const current = realpathSync(bin);
     const release = dirname(dirname(current));
     if (dirname(release) !== releases || current !== join(release, "bin", "codex")) return null;
@@ -1143,6 +1148,9 @@ function recoveryInfo(t, entry, procs, files, running) {
   const blocked = (reason) => ({ group: "failed", reason });
   const missing = (reason) => ({ group: "missing", reason, action: "forget" });
   if (state === "running") return { group: "running", reason: entry.native ? "Active in this terminal · Herdr Core" : "Active in this terminal" };
+  if (entry.nativeSession) {
+    return { group: "saved", reason: `Remembered here. Codex ${entry.nativeSession} is active and takes this terminal's place in new snapshots.` };
+  }
   if (entry.live) return blocked(`Terminal busy with another ${AGENTS[entry.live].name} session.`);
   if (!snapshotAgent(rec.agent) || !validId(rec.session)) return blocked("Unknown agent or invalid session ID.");
   if (running.has(sessionIdentity(rec.agent, rec.session))) return blocked("Already running in another terminal.");
@@ -1193,7 +1201,8 @@ async function recovery([action, address, key]) {
     if (!terminalAddress(t.address) || (action && t.address !== address)) continue;
     const terminal = { address: t.address, where: t.labels?.where ?? null, title: t.title ?? "", pid: t.pid ?? null, live };
     const current = rec && identity === sessionIdentity(rec.agent, rec.session);
-    if (!current && t[NATIVE] && active === t[NATIVE].session) {
+    const nativeSession = !current && t[NATIVE] && active === t[NATIVE].session ? active : null;
+    if (nativeSession) {
       records.push({ t, entry: { ...terminal, rec: t[NATIVE], native: true, state: "running" } });
     }
     if (!rec) continue;
@@ -1201,7 +1210,7 @@ async function recovery([action, address, key]) {
       live: current,
       pid: t.pid ?? null, since: procs.get(t.pid)?.since,
     });
-    records.push({ t, entry: { ...terminal, rec, state } });
+    records.push({ t, entry: { ...terminal, rec, state, ...(nativeSession && { nativeSession }) } });
   }
   const files = recoveryFiles();
   const rows = [];
@@ -1366,7 +1375,7 @@ function adoption(t, procs) {
       agent,
       session,
       cwd,
-      flags: JSON.stringify(carriedFlags(agent, argv)),
+      flags: JSON.stringify(t[NATIVE] ? [] : carriedFlags(agent, argv)),
       env: null,
       needs: needs.length ? JSON.stringify(needs) : null,
       // Only pi and omp name a session file.

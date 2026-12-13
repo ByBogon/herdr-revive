@@ -1,5 +1,13 @@
 import { sessionIdentity } from "./core.js";
 
+// Core identifies a conversation, but cannot recover its original CLI options.
+export function nativeSessionNote(entry) {
+  const persistence = entry.rememberable && entry.forkable !== false
+    ? "Choose Remember to keep this session after it stops."
+    : "Snapshots include the active session for this terminal.";
+  return `Identified by Herdr Core. Fork and resume use Codex defaults because the original launch flags are unavailable. ${persistence}`;
+}
+
 // Freeze the scope at confirmation. Permission overrides and omp Continue
 // need individual attention. Never open the same conversation twice in a batch.
 export function recoveryBatch(rows, group) {

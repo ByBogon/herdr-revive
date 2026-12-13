@@ -39,7 +39,11 @@ node ~/.config/herdr-app/mods/revive/revive.mjs adopt
 
 A live Codex session marked **Herdr Core** already supports snapshots, forks
 and the Recovery dashboard. **Remember** saves it on the terminal for later
-recovery. [How Codex identification works](agents.md#codex).
+recovery. If the terminal already remembers another session, **Remember**
+is disabled. The older record stays in Recovery. While the Core session
+is active, new snapshots include only that session for this terminal.
+Core-identified sessions fork and resume with Codex defaults.
+[How Codex identification works](agents.md#codex).
 
 For other agents, start a new session after installation. See
 [how Revive finds running agents](agents.md#general).
@@ -56,6 +60,7 @@ inspect a terminal or **R** to refresh.
 | Failed | Check the reason. **Retry** a failed resume once the terminal is ready. |
 | Missing | Check the saved folder or session file. Restore it and refresh, or **Forget** the record. |
 | Running | **Focus** the terminal where the agent is active. |
+| Saved | **Focus** the terminal to inspect the Core session occupying it. The earlier record is still saved. |
 
 When several sessions in a group qualify, use the numbered action to review the
 list and confirm the batch. Revive sends one resume per conversation in the batch.
@@ -81,6 +86,7 @@ Use **Refresh** (`R`) to reload the list or the open snapshot.
 [Snapshot list](../previews/snapshots.png) · [Save a snapshot](../previews/new-snapshot.png) · [Restore results](../previews/snapshot-detail.png) · [Delete from the list](../previews/delete-snapshot.png)
 
 These examples predate the shared header and the **Refresh** button.
+The [home example](../previews/home.png) also predates the note about Codex defaults.
 
 Choose **Restore snapshot** from a local space to request a new tab for each eligible session in
 its saved folder. Revive checks the local agent data and skips sessions that are already

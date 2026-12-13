@@ -255,7 +255,7 @@ export function validateSnapshotName(name) {
 
 export function saveSnapshot(name, entries) {
   validateSnapshotName(name);
-  if (!entries.length) throw new Error("There are no remembered sessions to save.");
+  if (!entries.length) throw new Error("There are no eligible sessions to save.");
   const snapshot = { version: 1, id: randomUUID(), name, created: new Date().toISOString(), entries };
   if (!entries.every(validEntry)) throw new Error("The snapshot contains invalid session metadata.");
   const dir = directory(true);

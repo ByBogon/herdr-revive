@@ -177,8 +177,12 @@ test("snapshot header keeps navigation, protects busy actions and lets Escape st
   click("snapshot-list");
   await settle([item]);
   click("recovery-open");
-  await settle({ entries: [{ rec, address: "t1", key: "live", group: "running", reason: "Herdr Core" }] });
+  await settle({ entries: [
+    { rec, address: "t1", key: "live", group: "running", reason: "Herdr Core" },
+    { rec, address: "t1", key: "old", group: "saved", reason: "Older session" },
+  ] });
   assert.ok(get("focus-live"));
+  assert.ok(get("focus-old"));
   assert.equal(find(render(), "recover-t1"), undefined);
   key("escape");
   await settle({ entries: [entry] });
@@ -252,7 +256,7 @@ test("W follows worktree availability, explains disabled forks and keeps saved r
   const { get, key, render, view, host, click } = mount(Revive, [entry]);
   assert.match(labels(get("fork-worktree")), /\bW\b/);
   for (const mode of ["busy", "remote", "no preview", "reason"]) {
-    view.busy = mode === "busy";
+    view.checking = mode === "busy" ? "right" : null;
     host.remote = mode === "remote";
     view.entries = [{ ...entry, worktree: mode === "no preview" ? {} : mode === "reason" ? { reason: "No Git folder" } : preview }];
     assert.equal(get("fork-worktree").pointer, false);
@@ -295,6 +299,7 @@ test("Core sessions qualify for snapshots independently of Remember and fork rec
     rememberable: false, rememberWhy: "already remembered" };
   const { host, view, click, key, settle, get, render } = mount(Revive, [native]);
   assert.equal(get("remember-here").pointer, false);
+  assert.match(labels(render()), /Codex defaults.*Snapshots include/);
   click("remember-here");
   click("snapshot-list");
   await settle([]);
@@ -305,6 +310,12 @@ test("Core sessions qualify for snapshots independently of Remember and fork rec
   view.entries = [{ ...native, rememberable: true }];
   assert.ok(get("remember-here").pointer);
   key("f");
+  assert.match(labels(get("fork-right")), /Checking…/);
+  assert.match(labels(get("fork-down")), /Below/);
+  assert.doesNotMatch(labels(get("remember-here")), /Remembering/);
+  for (const id of ["fork-down", "fork-tab", "fork-worktree", "remember-here", "snapshot-list"]) {
+    assert.equal(get(id).pointer, false);
+  }
   await settle({ entries: [{ ...native, rec: { ...rec, session: "other" } }] });
   assert.deepEqual(host.calls, [["snapshot-list"], ["list", "--focus", "t1"]]);
   assert.deepEqual(host.actions, []);

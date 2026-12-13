@@ -12,7 +12,7 @@ import { run, theme, focused, home, props, closeOverlay, notify, shared, setShar
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
 import { updater, VERSION, PROMPT, RELEASES } from "./lib/update.js";
-import { engineRunner, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
+import { engineRunner, nativeSessionNote, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
  * Whether `herdr-app check` is loading the dialog: `init()` runs for real
@@ -94,6 +94,7 @@ const GROUPS = {
   failed: { name: "Failed", color: (t) => t.ansi1, verb: "Retry" },
   missing: { name: "Missing", color: (t) => t.muted, verb: "Forget" },
   running: { name: "Running", color: (t) => t.ansi2 },
+  saved: { name: "Saved", color: (t) => t.muted },
 };
 // Claude Code and pi write a session down only once it has a message; until then a resume finds nothing.
 const NO_MESSAGE = "This session has no message yet, so there is nothing to fork. Send it one first.";
@@ -259,7 +260,8 @@ export default class Revive extends View {
     this.setup = null;
     this.loading = true;
     this.note = null;
-    this.busy = false;
+    this.action = null;
+    this.checking = null;
     this.programs = {};
     this.dashboard = null;
     this.snapshotView = null;
@@ -354,6 +356,8 @@ export default class Revive extends View {
 
   current() { return this.entries.find((e) => e.address === this.focus) ?? null; }
 
+  get busy() { return Boolean(this.action || this.checking); }
+
   fork(entry, place, cx) {
     if (this.busy || entry?.forkable === false || unforkable(entry?.rec)) return;
     const argv = command(entry?.rec, "fork");
@@ -364,7 +368,9 @@ export default class Revive extends View {
     };
     if (!entry.native) return open();
     // The daemon can switch conversations while the dialog is open.
-    this.busy = true;
+    this.checking = place;
+    this.note = null;
+    cx.notify();
     cx.spawn(async (cx) => {
       try {
         const { entries } = await snapshotEngine("list", "--focus", entry.address);
@@ -375,7 +381,7 @@ export default class Revive extends View {
       } catch (error) {
         this.note = { level: "error", text: error.message };
       } finally {
-        this.busy = false;
+        this.checking = null;
         cx.notify();
       }
     });
@@ -506,12 +512,12 @@ export default class Revive extends View {
 
   resume(entry, cx) {
     if (this.busy || unresumable(entry?.rec)) return;
-    this.busy = true;
+    this.action = "resume";
     this.note = null;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await engine(["resume", entry.address]);
-      this.busy = false;
+      this.action = null;
       if (!r.ok) { this.note = { level: "error", text: r.error }; cx.notify(); return; }
       this.close();
       run("pane.focus", { terminal: entry.address });
@@ -525,12 +531,12 @@ export default class Revive extends View {
    */
   remember(entry, cx) {
     if (this.busy || !entry?.unrecorded || !entry.rememberable) return;
-    this.busy = true;
+    this.action = "remember";
     this.note = null;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await engine(["adopt", entry.address]);
-      this.busy = false;
+      this.action = null;
       if (!r.ok) this.note = { level: "error", text: r.error };
       this.load(cx);
     });
@@ -558,11 +564,11 @@ export default class Revive extends View {
 
   install(cx) {
     if (this.busy) return;
-    this.busy = true;
+    this.action = "install";
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await engine(["install"]);
-      this.busy = false;
+      this.action = null;
       this.note = r.ok ? { level: "info", text: r.out.trim() } : { level: "error", text: r.error };
       if (r.ok) notify({ title: "Revive", body: "Installed. New agent sessions are remembered from now on.", level: "success" });
       this.load(cx, { setup: true });
@@ -1156,7 +1162,7 @@ export default class Revive extends View {
         .font_family(MONO).text_size(10.5).text_color(t.foreground).child(byHand)))
       .when(running && forks, el => el.child(this.forkActions(t, entry, empty)))
       .when(NEEDS_YOU.has(state), el => el.child(h_flex().gap(8).flex_wrap()
-        .child(button(t, "resume-here", this.busy ? "Resuming…" : "Resume", (_e, cx) => this.resume(entry, cx),
+        .child(button(t, "resume-here", this.action === "resume" ? "Resuming…" : "Resume", (_e, cx) => this.resume(entry, cx),
           { kind: "solid", icon: "logo", hint: "↵", disabled: this.busy || Boolean(stuck) }))
         .when(Boolean(byHand), row => row.child(button(t, "copy-command", "Copy command", (_e, cx) => {
           cx.write_to_clipboard(byHand);
@@ -1164,14 +1170,15 @@ export default class Revive extends View {
         }, { icon: "copy" })))))
       .when(remembers, el => el.child(divider(t)).child(h_flex().gap(12).items_center()
         .child(div().flex_1().min_w(0).child(hint(t, entry.native
-          ? "Detected by Herdr Core. Remember it for later recovery."
+          ? nativeSessionNote(entry)
           : "Remember this session to recover it after a restart.", t.muted)))
-        .child(button(t, "remember-here", this.busy ? "Remembering…" : "Remember", (_e, cx) => this.remember(entry, cx),
+        .child(button(t, "remember-here", this.action === "remember" ? "Remembering…" : "Remember", (_e, cx) => this.remember(entry, cx),
           { small: true, icon: "bookmark", disabled: this.busy || !rememberable }))));
   }
 
   forkActions(t, entry, blocked) {
-    const action = (place, label, key) => button(t, "fork-" + place, label, (_e, cx) => this.fork(entry, place, cx),
+    const action = (place, label, key) => button(t, "fork-" + place, this.checking === place ? "Checking…" : label,
+      (_e, cx) => this.fork(entry, place, cx),
       { kind: place === "right" ? "solid" : "outline", icon: "fork-" + place, hint: key, disabled: blocked || this.busy })
       .px(10).gap(7);
     const showWorktree = AGENTS[entry.rec.agent]?.worktreeFork || entry.worktree?.id;
@@ -1304,7 +1311,7 @@ export default class Revive extends View {
         .child(div().text_size(12).font_medium().text_color(t.foreground).child("Setup isn't complete"))
         .child(div().truncate().text_size(11.5).text_color(t.muted).tooltip(missing.join(" · ")).child(missing.join(" · "))))
       .child(refresh)
-      .child(button(t, "install", this.busy ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
+      .child(button(t, "install", this.action === "install" ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
   }
 
   // The host only materializes eager children during check. Build the other

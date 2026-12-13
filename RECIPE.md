@@ -113,6 +113,11 @@ latest release* when a newer release is out. To do it:
     - **Remember** runs `revive.mjs adopt T` on an identified but unrecorded
       session. Its own row explains persistence. Surface `rememberWhy` when
       adoption is unavailable. An unidentified agent shows **Not recorded**.
+      For verified Herdr Core sessions, explain that forks and resumes use
+      Codex defaults because the original launch flags are unavailable.
+      Keep flags empty on Remember too. An older record disables Remember.
+      Show **Checking…** on the chosen fork direction during revalidation.
+      Disable sibling actions and keep their labels unchanged.
     - Show a dashed card for a terminal with no agent or a remote terminal.
       When there are no sessions, show the [empty state](previews/home-empty.png)
       with setup guidance and tiles for up to four installed agents.
@@ -442,12 +447,19 @@ Not checked yet: a real reboot with a Muse session open.
   the same reason before a click, and for needs the command with a **Copy command**
   button. `unresumable(rec)` in `lib/core.js` is the one test both use.
 - On POSIX, read the Core 0.1.23 `terminals.json` beside the default socket once
-  per inventory when needed. Require private ownership, a matching live kept
+  per inventory when needed. `REVIVE_HC_SOCKET` overrides the default socket
+  path. Skip Core discovery if that path is relative, if a nonempty
+  `HC_SESSION` differs from `default`, or if either `HC_TERMINAL_SOCKET`
+  or `HC_SOCKET` is nonempty and differs from the selected path.
+  Require private ownership, a matching live kept
   terminal and process, an active OSC 7577 `codex resume <uuid>` record and a
-  local rollout with a message in the verified folder. Use only the session ID
+  local rollout with a message in the verified folder. Core and worktree
+  conversation checks skip symlinked rollout files, including those under
+  a custom `CODEX_HOME`. Use only the session ID
   and verified folder. Never replay Core's command or expose its token. A
   current hook wins. Unavailable or mismatched state leaves existing discovery
-  in place. Recheck the live session before opening a fork.
+  in place. With `REVIVE_DEBUG=1`, report one fixed rejection reason on
+  stderr without including Core data. Recheck the live session before opening a fork.
 - For agents recorded by hooks, `list` checks the transcript for the focused terminal, the one
   whose card offers Fork. pi's and omp's is the recorded session file. For Claude Code it
   says `forkable: false` only when it is sure: the agent's `sessions/<pid>.json` is in
@@ -491,7 +503,9 @@ Not checked yet: a real reboot with a Muse session open.
   polls `worktree-status` for an independent Codex rollout with the original ID
   as parent. The Codex command uses `--cd` and `--no-daemon` with existing fork
   flags. After a standalone update, an OS-confirmed running binary from the same
-  installation can satisfy the exact version check. Reopening reconciles the journal with Git and the terminal inventory.
+  installation under `$CODEX_HOME/packages/standalone/releases` (default
+  `~/.codex/packages/standalone/releases`) can satisfy the exact version
+  check. The usual launch requirements still apply. Reopening reconciles the journal with Git and the terminal inventory.
   If the child has exited, a single saved Codex rollout matching the parent
   ID and destination can complete the request without opening another tab.
   The journal records the verified child ID
@@ -631,7 +645,9 @@ to the main dialog. The list stays fixed during confirmation and execution.
 
 - `recovery` lists remembered records on live local terminals and verified
   Core sessions as **Running** with only **Focus**. A running session takes precedence
-  over older failure labels. Busy terminals, custom environments and unverified
+  over older failure labels. Show a different, older record on that terminal
+  under **Saved** with **Focus** and the active Codex ID. Explain that new
+  snapshots capture the active session. Busy terminals, custom environments and unverified
   folders have an explanation and no retry button.
 - For pi and omp, check the recorded transcript path when available. For Claude
   Code, Copilot, Droid, Cursor and Codex UUIDs, check the local store layout.
@@ -650,7 +666,8 @@ to the main dialog. The list stays fixed during confirmation and execution.
 The Revive dialog's **Snapshots** view is available even with an empty terminal list.
 Choose **New snapshot** to enter a name and review the current sessions.
 **Save snapshot** then captures remembered local records using the same live terminal
-inventory as `list`. Verified Core sessions are also eligible. Other discovered
+inventory as `list`. A verified live Core session takes the terminal's snapshot
+slot while an older remembered session stays in Recovery. Other discovered
 sessions enter a snapshot only after **Remember**.
 The snapshot commands are separate from hooks, shell startup, Resume, and Fork.
 
