@@ -77,12 +77,11 @@ latest release* when a newer release is out. To do it:
   two-digit hex alpha, as Herdr's own mods do. The sessions scroll once the dialog would
   pass 85% of the window; the header, the update strip, the note and the footer always
   show. Icons are Lucide-style strokes in `mods/revive/icons/`, drawn in the text color.
-  - **Header** (20px at the sides, 18px above, 16px below): a 32px tile, 9px radius, in
-    `accent` at 16%, with the logo (`icons/logo.svg`) in `accent`; **Revive** (15px
-    semibold) and the installed version in a 10.5px mono chip on `raised` with a
-    `border`; *Agent sessions, remembered on their terminals* (12px `dim`) under them;
-    an outline **Esc** button on the right that closes the dialog. A 1px `border` line
-    under the header (and under the strips when they show).
+  - **Header**. Show the Revive logo, version, and counts for running sessions
+    and sessions that need attention. Include the focused session in both
+    counts when applicable. **Recovery** opens the dashboard, **Snapshots**
+    opens the local snapshot list, and the close icon or **Esc** exits the
+    main dialog. See the [home screen](previews/home.png).
   - **Came-back strip**, when sessions came back lately (`cameBack` in `lib/core.js`:
     still running, resumed less than 15 minutes ago, automatically or from the dialog):
     20px in from the sides, 12px radius, `ansi2` at 12% with an `ansi2` 35% border. A
@@ -99,66 +98,37 @@ latest release* when a newer release is out. To do it:
     link on the right; the prompt in an 11px mono box on `background`, cut with an
     ellipsis, with a small solid **Copy** button; *Paste it to your agent.* (`dim`), and
     on the right *What changed* (in `accent`, opens the release page) and *Later*.
-  - Sections, titled in 11px medium `dim` capitals, 18px above each title:
-    - **FOCUSED TERMINAL**: a `raised` card with a `border`, 12px radius, 16px padding.
-      The agent's tile (38px, see *Agent tiles*), its name (14px semibold), the first 8
-      characters of the session id (11px mono `dim`), the folder with a folder icon
-      (12px `muted`, the home folder as `~`), and the state on the right (*States*). The
-      carried flags as mono chips on `background`, one per flag with its values. Notes
-      in 12px `dim`. Buttons: for a running agent that forks, a solid **Fork right** `F`
-      and outline **Below** `D` and **New tab** `T`, each with its icon and key; for one
-      that needs you, a solid **Resume** `↵`, and **Copy command** when it can only be
-      resumed by hand. For a running agent that can't fork (Cursor): no fork buttons,
-      and *Cursor can't fork a session.* A Claude Code session with no transcript yet
-      can't be forked: the Fork buttons are disabled, F/D/T do nothing, and the card says
-      *This session has no message yet, so there is nothing to fork. Send it one first.*
-      A session that ran with something Revive doesn't carry (see *Config folders*)
-      can't be forked from the dialog either: *It ran with CLAUDE_CONFIG_DIR: fork it
-      from its own shell.* Neither can one whose folder failed the check: *Its folder is
-      missing, not yours, or writable by others.* A session started before Revive was
-      installed says it can be forked but won't come back by itself; for Claude Code, *…
-      until you remember it*, with an outline **Remember** after the Fork buttons
-      (`revive.mjs adopt T`; *Remembering…* while it runs, and the engine's reason in the
-      note line when it won't). With no message yet it says *nothing to fork or remember*
-      and **Remember** is disabled too; when the engine can't tell the folder it started
-      in, *Revive can't remember it:* and the engine's reason (`rememberWhy`). No key: `R`
-      is Refresh. An agent running
-      with nothing on record gets the same card without an id or buttons, and a note
-      that Revive has no record of it, so it can't be forked or brought back; for Codex
-      the note suggests sending a first message and refreshing. A verified live
-      Codex session shows *Herdr Core* and offers **Remember** for persistence.
-      Without an agent: a dashed `border` card with a terminal icon, *No agent in this
-      terminal* and *Start one here and Revive remembers it from its first message.*
-      (*Looking…* until the first list). On another machine: the same card, *The focused
-      terminal is on another machine* and *Revive works on this computer for now.*
-    - **NEEDS YOU**, with a count in an `ansi3` pill: other terminals whose session is
-      lost, interrupted or failed. Each row (54px, 10px radius, `raised` with a
-      `border`, `hover` on hover, 4px apart): the agent's tile (30px), its name (13px
-      medium) and short id, *space / tab · resumed 3m ago* in `dim`, the state, for omp
-      **Continue** with a switch (`restore`, see below), **Auto** with a switch, and a
-      small solid **Resume**. Clicking the row closes the dialog and
-      focuses that terminal.
-    - **OTHER SESSIONS**: the rest, the same rows (50px) without the fill, border or
-      **Resume**, 2px apart. A session found through its pid but not remembered says
-      *not remembered* instead of the switch, and, when the engine says it can be
-      (`rememberable`), a small ghost **Remember** that does what the card's does.
-  - **Nothing at all** (no session remembered anywhere, no agent in the focused
-    terminal): in place of the sections, centered, a 52px `raised` tile with the logo in
-    `muted`, **No sessions remembered yet** (14px semibold), *Start an agent in a Herdr
-    terminal. Revive remembers its session at the first message and brings it back after
-    a reboot or a core restart.* (12.5px `dim`), and a chip with its tile and name for up
-    to four installed agents (*+N more* after them).
+  - **Focused terminal**. Show the workspace, terminal address, agent tile,
+    short session ID, folder and state. Show the Git branch when the worktree
+    preview supplies it. Long names and paths have full-text tooltips.
+    Display launch flags as monospace chips. For agents with fork support,
+    show **Fork right** (`F`), **Below** (`D`) and **New tab** (`T`).
+    Agents with worktree support also get **Fork into Worktree** (`W`).
+    Keep disabled actions unavailable through keyboard shortcuts too.
+    Explain missing transcripts, unverified folders or environment requirements.
+    Offer **Resume** (`Enter`) for interrupted sessions and **Copy command**
+    for those requiring environment setup.
+    - **Remember** runs `revive.mjs adopt T` on an identified but unrecorded
+      session. Its own row explains persistence. Surface `rememberWhy` when
+      adoption is unavailable. An unidentified agent shows **Not recorded**.
+    - Show a dashed card for a terminal with no agent or a remote terminal.
+      When there are no sessions, show the [empty state](previews/home-empty.png)
+      with setup guidance and tiles for up to four installed agents.
+  - **Needs attention** groups lost, interrupted and failed sessions in other
+    terminals. Each row has a status and a **Resume** button. **Other sessions**
+    groups the rest. Each group shows its own count. Clicking a row focuses
+    the corresponding terminal. Keep **Auto** available on remembered rows,
+    and **Continue** on remembered omp rows. Discovered sessions show their
+    source or recording status and **Remember** when eligible.
   - A note line for errors (`ansi1`, on `ansi1` at 8%) or install output (`muted`), 8px
     radius, above the footer.
-  - **Footer**, under a `border` line, on `chrome`: when everything is installed, a check
-    in `ansi2` and *Ready: Claude Code, Codex, pi, zsh* (each installed agent, then each
-    shell with the block) in `muted`; keys on the right (not in the empty state, where there is nothing to resume or fork): `↵` resume, `F` fork, `R`
-    refresh. When something is missing: on `ansi3` at 7% with an `ansi3` 25% line, an
-    alert icon in `ansi3`, **Setup isn't complete** and what's missing (*pi extension
-    missing · shell block missing*), and a small solid **Install**.
-  - **States**: *Running* in `ansi2`, *Lost to a restart* and *Interrupted* in `ansi3`,
-    *Resume failed* in `ansi1`. A 6px dot and the word (11.5px medium); for the ones
-    that need you, on a 22px pill of the same color at 12%.
+  - **Footer**. When setup is complete, show a check mark, the configured
+    agent count and shell names. Hover for the agent list. Otherwise show
+    missing components and an **Install** button. **Refresh** (`R`) is
+    available in either case.
+  - **States**. Pair a colored dot with a text label. Use `ansi2` for
+    *Running*, `ansi3` for *Lost to a restart* and *Interrupted*, and
+    `ansi1` for *Resume failed*.
   - **Agent tiles**: the agent's own icon from Herdr's program table (`knownAgents()`,
     looked up by the agent's key, then its program and report names): `svg(icon)` in
     its `color` when `tint`, else `image(icon)`, on its `tile` color at 18%, or on
