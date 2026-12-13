@@ -239,3 +239,26 @@ test("R and Refresh reload the active snapshot view, guard busy/delete and recov
   await settle(null);
   assert.match(labels(render()), /Couldn't read local snapshots/);
 });
+
+test("W follows worktree availability, explains disabled forks and keeps saved reviews accessible", () => {
+  const { get, key, render, view, host, click } = mount(Revive, [entry]);
+  assert.match(labels(get("fork-worktree")), /\bW\b/);
+  for (const mode of ["busy", "remote", "no preview", "reason"]) {
+    view.busy = mode === "busy";
+    host.remote = mode === "remote";
+    view.entries = [{ ...entry, worktree: mode === "no preview" ? {} : mode === "reason" ? { reason: "No Git folder" } : preview }];
+    assert.equal(get("fork-worktree").pointer, false);
+    assert.doesNotMatch(labels(get("fork-worktree")), /\bW\b/);
+    click("fork-worktree");
+    key("w");
+    assert.ok(!view.worktreeView);
+    if (mode === "remote") assert.match(labels(render()), /Switch to a local space/);
+    if (mode === "no preview") assert.match(labels(render()), /preview unavailable/);
+    if (mode === "reason") assert.match(labels(render()), /No Git folder/);
+  }
+  view.entries = [{ ...entry, state: "interrupted", worktree: { review: { preview, text: "Saved" } } }];
+  assert.match(labels(render()), /requires a running session/);
+  assert.match(labels(get("worktree-review")), /\bW\b/);
+  key("w");
+  assert.match(labels(get("revive-worktree-review")), /Saved/);
+});

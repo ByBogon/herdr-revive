@@ -380,7 +380,7 @@ export default class Revive extends View {
   }
 
   previewWorktree(entry, cx, review = !entry?.worktree?.id) {
-    if (this.worktreeView || !localSpace()) return;
+    if (this.busy || this.worktreeView || !localSpace()) return;
     if (!entry?.worktree) return;
     const { review: saved, ...preview } = entry.worktree;
     if (review && saved) {
@@ -388,7 +388,7 @@ export default class Revive extends View {
       cx.notify();
       return;
     }
-    if (!preview.id) return;
+    if (!preview.id || entry.state !== "running") return;
     const branch = InputState.new({ placeholder: "New branch name" });
     branch.set_value(preview.suggestedBranch);
     branch.on("submit", (_e, cx) => this.confirmWorktree(cx));
@@ -1115,11 +1115,14 @@ export default class Revive extends View {
     // sure (Claude Code, Codex): Remember records it. No message yet: nothing to remember.
     const remembers = Boolean(entry.unrecorded) && entry.rememberable != null;
     const rememberable = remembers && entry.rememberable && entry.forkable !== false;
+    const worktreeReason = !running ? "Fork into Worktree requires a running session."
+      : !localSpace() ? "Switch to a local space to fork into a worktree."
+      : entry.worktree?.reason ?? (!entry.worktree?.id && !entry.worktree?.review
+        ? "Worktree preview unavailable. Refresh to check again." : null);
     const notes = [
       entry.unrecorded && !remembers ? "This session isn't remembered for automatic recovery." : null,
       running && !forks ? `${agent?.name ?? rec.agent} can't fork a session.` : null,
-      running && forks && !localSpace() ? "Switch to a local space to fork into a worktree."
-        : running && forks && agent.worktreeFork ? entry.worktree?.reason : null,
+      agent?.worktreeFork ? worktreeReason : null,
       forks && empty ? blocked ?? (remembers ? NO_MESSAGE_UNRECORDED : NO_MESSAGE) : null,
       remembers && !entry.rememberable && entry.forkable !== false ? `Revive can't remember it: ${entry.rememberWhy}.` : null,
       stuck?.folder ? `Its folder ${tilde(stuck.folder)} is missing, not yours, or writable by others, so it isn't resumed here.` : null,
@@ -1164,13 +1167,14 @@ export default class Revive extends View {
       { kind: place === "right" ? "solid" : "outline", icon: "fork-" + place, hint: key, disabled: blocked || this.busy })
       .px(10).gap(7);
     const showWorktree = AGENTS[entry.rec.agent]?.worktreeFork || entry.worktree?.id;
+    const worktreeDisabled = this.busy || !entry.worktree?.id || !localSpace();
     return h_flex().gap(8).items_center().flex_wrap()
       .child(action("right", "Fork right", "F"))
       .child(action("down", "Below", "D"))
       .child(action("tab", "New tab", "T"))
       .when(!!showWorktree && (!entry.worktree?.review || !!entry.worktree?.id), row => row.child(
         button(t, "fork-worktree", "Fork into Worktree", (_e, cx) => this.previewWorktree(entry, cx, false),
-          { icon: "branch", hint: "W", disabled: this.busy || !entry.worktree?.id || !localSpace() }).px(10).gap(7)));
+          { icon: "branch", hint: worktreeDisabled ? null : "W", disabled: worktreeDisabled }).px(10).gap(7)));
   }
 
   /** An active agent whose conversation couldn't be identified. */
@@ -1355,7 +1359,8 @@ export default class Revive extends View {
         .when(!nothing, (el) => el.child(v_flex().px(20).pt(2).pb(14)
           .child(this.focusedHeading(t, mine))
           .child(this.focusedCard(t))
-          .when(Boolean(savedWorktree) && localSpace(), el => el.child(button(t, "worktree-review", "Review worktree fork", (_e, cx) => this.previewWorktree(mine, cx, true), { hint: mine?.worktree?.id ? null : "W" })))
+          .when(Boolean(savedWorktree) && localSpace(), el => el.child(button(t, "worktree-review", "Review worktree fork",
+            (_e, cx) => this.previewWorktree(mine, cx, true), { disabled: this.busy, hint: this.busy || mine.worktree.id ? null : "W" })))
           .when(needs.length > 0, b => b.child(this.sessionGroup(t, needs, true, continueCol)))
           .when(rest.length > 0, b => b.child(this.sessionGroup(t, rest, false, continueCol))))))
         .child(Scrollbar.vertical("revive-scroll").absolute().inset_0()))
