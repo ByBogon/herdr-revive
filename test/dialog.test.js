@@ -64,6 +64,14 @@ test("restore reports requested, pending and failed rows and clears just the pen
   assert.deepEqual(host.calls.at(-1), ["snapshot-release", "codex", "second", "older"]);
   assert.match(labels(render()), /Open requested.*Reservation cleared.*Failed/);
   assert.equal(find(render(), "snapshot-clear-1"), undefined);
+  host.rejectOpen = true;
+  click("snapshot-restore");
+  await settle(
+    { ...rec, token: "retry" }, { argv: ["codex"], folder: rec.cwd, place: "tab" }, {},
+    { reason: "already-running" }, { reason: "missing-session" },
+  );
+  assert.match(labels(render()), /Failed.*rejected.*Running.*Skipped/);
+  assert.deepEqual(host.calls.at(-3), ["snapshot-release", "codex", "first", "retry"]);
 });
 
 test("worktree submit guards repeated clicks, rechecks changed source and ends in review", async () => {
@@ -280,4 +288,30 @@ test("incomplete worktree previews never claim Clean or allow creation by click 
   click("worktree-review");
   assert.match(labels(render()), /Check saved checkout/);
   assert.ok(get("worktree-back").pointer);
+});
+
+test("Core sessions qualify for snapshots independently of Remember and fork rechecks identity", async () => {
+  const native = { ...entry, native: true, unrecorded: true, forkable: true, pid: 42,
+    rememberable: false, rememberWhy: "already remembered" };
+  const { host, view, click, key, settle, get, render } = mount(Revive, [native]);
+  assert.equal(get("remember-here").pointer, false);
+  click("remember-here");
+  click("snapshot-list");
+  await settle([]);
+  assert.ok(get("snapshot-new").pointer);
+  view.entries = [{ ...native, native: false }];
+  assert.equal(get("snapshot-new").pointer, false);
+  key("escape");
+  view.entries = [{ ...native, rememberable: true }];
+  assert.ok(get("remember-here").pointer);
+  key("f");
+  await settle({ entries: [{ ...native, rec: { ...rec, session: "other" } }] });
+  assert.deepEqual(host.calls, [["snapshot-list"], ["list", "--focus", "t1"]]);
+  assert.deepEqual(host.actions, []);
+  assert.match(labels(render()), /Session changed/);
+  key("f");
+  await settle({ entries: [native] });
+  assert.deepEqual(host.actions, [["terminal.open", {
+    argv: ["codex", "fork", rec.session], folder: rec.cwd, place: "right",
+  }]]);
 });
