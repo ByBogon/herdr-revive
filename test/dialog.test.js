@@ -205,3 +205,37 @@ test("opening or saving a snapshot restores dialog focus only after a valid resp
   assert.equal(host.focuses, naming + 1);
   assert.ok(get("snapshot-restore"));
 });
+
+test("R and Refresh reload the active snapshot view, guard busy/delete and recover a missing detail", async () => {
+  const { key, get, host, click, settle, render } = await list();
+  assert.match(labels(get("snapshot-refresh")), /Refresh.*R/);
+  for (const id of ["snapshot-one", "snapshot-restore"]) {
+    click("snapshot-delete-one");
+    assert.equal(get("snapshot-refresh").pointer, false);
+    click("snapshot-refresh");
+    key("r");
+    await settle();
+    assert.ok(get("confirm-one"));
+    key("escape");
+    key("r");
+    assert.equal(get("snapshot-refresh").pointer, false);
+    key("r");
+    click("snapshot-refresh");
+    await settle(id === "snapshot-one" ? [{ ...item, name: "Updated" }] : { ...snapshot, name: "Updated" });
+    assert.match(labels(render()), /Updated/);
+    if (id === "snapshot-one") {
+      click(id);
+      await settle(snapshot);
+    }
+  }
+  click("snapshot-refresh");
+  await settle(new Error("gone"), []);
+  assert.match(labels(get("revive-snapshots-list")), /missing, damaged.*No snapshots/);
+  assert.deepEqual(host.calls, [
+    ["snapshot-list"], ["snapshot-list"], ["snapshot-show", "one"],
+    ["snapshot-show", "one"], ["snapshot-show", "one"], ["snapshot-list"],
+  ]);
+  click("snapshot-refresh");
+  await settle(null);
+  assert.match(labels(render()), /Couldn't read local snapshots/);
+});

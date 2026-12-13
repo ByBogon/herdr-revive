@@ -134,6 +134,12 @@ async function snapshotEngine(command, ...args) {
   return r.out.trim() ? JSON.parse(r.out) : null;
 }
 
+async function snapshotList() {
+  const list = await snapshotEngine("snapshot-list");
+  if (!Array.isArray(list)) throw new Error("Invalid snapshot list");
+  return list;
+}
+
 // ── pieces ──────────────────────────────────────────────────────────────────
 
 const icon = (name, size, color) => svg(`${ICONS}/${name}.svg`).size(size).flex_none().text_color(color);
@@ -574,8 +580,14 @@ export default class Revive extends View {
     this.snapshotView = "list";
     this.snapshots = [];
     this.snapshotAction(cx, "Couldn't read local snapshots.", async () => {
-      this.snapshots = await snapshotEngine("snapshot-list");
+      this.snapshots = await snapshotList();
     });
+  }
+
+  refreshSnapshots(cx) {
+    if (this.snapshotBusy || this.deleteId) return;
+    if (this.snapshotView === "list") this.showSnapshots(cx);
+    else if (this.snapshotView === "detail") this.showSnapshot(this.snapshot.id, cx);
   }
 
   nameSnapshot(cx) {
@@ -607,9 +619,19 @@ export default class Revive extends View {
   }
 
   showSnapshot(id, cx) {
+    if (this.snapshotBusy) return;
     this.deleteId = null;
     this.snapshotAction(cx, "This snapshot is missing, damaged, or has been edited.", async () => {
-      this.openSnapshot(await snapshotEngine("snapshot-show", id));
+      try {
+        this.openSnapshot(await snapshotEngine("snapshot-show", id));
+      } catch (error) {
+        if (this.snapshotView === "detail") {
+          this.snapshotView = "list";
+          this.snapshots = [];
+          this.snapshots = await snapshotList();
+        }
+        throw error;
+      }
     });
   }
 
@@ -628,7 +650,7 @@ export default class Revive extends View {
       this.deleteId = null;
       this.snapshotView = "list";
       this.snapshots = [];
-      try { this.snapshots = await snapshotEngine("snapshot-list"); }
+      try { this.snapshots = await snapshotList(); }
       catch { this.snapshotNote = "Snapshot deleted. Couldn't refresh the list."; }
     });
   }
@@ -688,6 +710,8 @@ export default class Revive extends View {
     const footer = panelFooter(t)
       .child(button(t, "snapshot-back", list ? "Back" : "Snapshots", (_e, cx) => this.backFromSnapshot(cx),
         { kind: "ghost", icon: "back", disabled: busy }))
+      .when(!naming, el => el.child(button(t, "snapshot-refresh", "Refresh", (_e, cx) => this.refreshSnapshots(cx),
+        { kind: "ghost", small: true, icon: "refresh", hint: "R", disabled: busy || !!this.deleteId })))
       .child(div().flex_1());
     if (this.snapshotNote) body.child(hint(t, this.snapshotNote, t.ansi3));
     if (list) {
@@ -959,7 +983,10 @@ export default class Revive extends View {
       else this.close();
       return;
     }
-    if (this.snapshotView) return;
+    if (this.snapshotView) {
+      if (k === "r") this.refreshSnapshots(cx);
+      return;
+    }
     if (k === "r") { this.load(cx); return; }
     if (this.dashboard) return;
     if (k === "w" && !this.busy) { this.previewWorktree(entry, cx); return; }
