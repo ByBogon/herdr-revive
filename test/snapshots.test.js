@@ -187,6 +187,38 @@ test("standalone lookup follows CODEX_HOME without bypassing launch requirements
   assert.equal(preview().bin, env.TEST_EXE);
 });
 
+test("Core diagnostics give one redacted reason per rejection only with REVIVE_DEBUG", POSIX_HARNESS, (t) => {
+  const { env, saved, save, file, cli, rollout } = nativeHarness(t);
+  chmodSync(dirname(file), 0o750);
+  delete env.REVIVE_DEBUG;
+  assert.equal(cli("list").stderr, "");
+  env.REVIVE_DEBUG = "1";
+  const rejected = reason => {
+    const result = cli("list");
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.stdout).entries, []);
+    assert.equal(result.stderr, `revive: Core lookup: ${reason}\n`);
+  };
+  rejected("unsafe state directory");
+  chmodSync(dirname(file), 0o700);
+  for (const [change, reason] of [
+    [{ keep: false }, "saved terminal not kept"],
+    [{ pid: 999 }, "foreground pid mismatch"],
+    [{ foreground: { pid: 801, cwd: "private path" } }, "foreground cwd mismatch"],
+  ]) {
+    save({ ...saved, ...change });
+    rejected(reason);
+  }
+  const record = saved.resume.words[801].record;
+  record.argv.push("private flag");
+  save();
+  rejected("invalid resume argv");
+  record.argv.pop();
+  save();
+  writeFileSync(rollout, "private prompt");
+  rejected("missing or mismatched rollout");
+});
+
 test("Core state must be private, current, local and corroborated by the Codex conversation", POSIX_HARNESS, (t) => {
   const { saved, save, file, live, publish, session, rollout, env, run, cli } = nativeHarness(t);
   const absent = () => assert.deepEqual(run("list").entries, []);

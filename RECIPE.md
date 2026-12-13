@@ -477,7 +477,8 @@ Not checked yet: a real reboot with a Muse session open.
   local rollout with a message in the verified folder. Use only the session ID
   and verified folder. Never replay Core's command or expose its token. A
   current hook wins. Unavailable or mismatched state leaves existing discovery
-  in place. Recheck the live session before opening a fork.
+  in place. With `REVIVE_DEBUG=1`, report one fixed rejection reason on
+  stderr without including Core data. Recheck the live session before opening a fork.
 - For agents recorded by hooks, `list` checks the transcript for the focused terminal, the one
   whose card offers Fork. pi's and omp's is the recorded session file. For Claude Code it
   says `forkable: false` only when it is sure: the agent's `sessions/<pid>.json` is in

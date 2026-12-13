@@ -56,6 +56,7 @@ import {
 } from "./lib/snapshots.js";
 
 const run = promisify(execFile);
+const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
 
 /**
  * Windows: herdr-core starts PowerShell there, there is no `ps`, and folders
@@ -586,7 +587,6 @@ async function check(args) {
   const dialect = args.includes("--dialect") && args[args.indexOf("--dialect") + 1] === "pwsh" ? "pwsh" : "posix";
   const terminal = await getTerminal(t);
   const rec = loadRecord(terminal.labels, terminal.address || t);
-  const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
   // The terminal's own shell is the common case and needs no ps. A shell a
   // wrapper runs as its child is the terminal's too (ownShell).
   const pid = terminal.pid ?? null;
@@ -659,7 +659,7 @@ const NATIVE = Symbol("nativeCodex");
 async function inventoryProcesses(terminals, full = false) {
   const pids = terminals.flatMap(t => [t.pid, t.foreground?.pid]).filter(Boolean);
   const procs = pids.length ? await processes(full ? null : [...new Set(pids)]) : new Map();
-  const lookup = nativeCodexLookup(vetSnapshotFolder);
+  const lookup = nativeCodexLookup(vetSnapshotFolder, debug);
   for (const t of terminals) {
     if (liveAgent(t) !== "codex" || !t.foreground.pid) continue;
     const found = lookup(t, procs.get(t.foreground.pid));
