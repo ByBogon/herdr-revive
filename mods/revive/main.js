@@ -93,6 +93,7 @@ const GROUPS = {
   failed: { name: "Failed", color: (t) => t.ansi1, verb: "Retry" },
   missing: { name: "Missing", color: (t) => t.muted, verb: "Forget" },
   running: { name: "Running", color: (t) => t.ansi2 },
+  saved: { name: "Saved", color: (t) => t.muted },
 };
 // Claude Code and pi write a session down only once it has a message; until then a resume finds nothing.
 const NO_MESSAGE = "This session has no message yet, so there is nothing to fork. Send it one first.";

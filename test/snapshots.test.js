@@ -187,6 +187,16 @@ test("a stale hook record blocks Remember but leaves the active Core session ava
   assert.equal(entry.rec.session, session);
   assert.equal(entry.rememberable, false);
   assert.match(entry.rememberWhy, /already remembers another session/);
+  const [running, saved] = run("recovery").entries;
+  assert.equal(running.group, "running");
+  assert.equal(running.rec.session, session);
+  assert.equal(saved.group, "saved");
+  assert.equal(saved.rec.session, older);
+  assert.ok(saved.reason.includes(session));
+  assert.match(saved.reason, /snapshots/);
+  assert.equal(saved.action, undefined);
+  assert.equal(saved.address, running.address);
+  assert.notEqual(saved.key, running.key);
   assert.deepEqual(run("snapshot-save", "Active").entries.map(e => e.session), [session]);
   for (const args of [["--dry-run"], []]) {
     const result = cli("adopt", "t1", ...args);

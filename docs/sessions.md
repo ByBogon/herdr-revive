@@ -59,6 +59,7 @@ inspect a terminal or **R** to refresh.
 | Failed | Check the reason. **Retry** a failed resume once the terminal is ready. |
 | Missing | Check the saved folder or session file. Restore it and refresh, or **Forget** the record. |
 | Running | **Focus** the terminal where the agent is active. |
+| Saved | **Focus** the terminal to inspect the Core session occupying it. The earlier record is still saved. |
 
 When several sessions in a group qualify, use the numbered action to review the
 list and confirm the batch. Revive sends one resume per conversation in the batch.

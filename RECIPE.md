@@ -658,7 +658,9 @@ to the main dialog. The list stays fixed during confirmation and execution.
 
 - `recovery` lists remembered records on live local terminals and verified
   Core sessions as **Running** with only **Focus**. A running session takes precedence
-  over older failure labels. Busy terminals, custom environments and unverified
+  over older failure labels. Show a different, older record on that terminal
+  under **Saved** with **Focus** and the active Codex ID. Explain that new
+  snapshots capture the active session. Busy terminals, custom environments and unverified
   folders have an explanation and no retry button.
 - For pi and omp, check the recorded transcript path when available. For Claude
   Code, Copilot, Droid, Cursor and Codex UUIDs, check the local store layout.

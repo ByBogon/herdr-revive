@@ -1148,6 +1148,9 @@ function recoveryInfo(t, entry, procs, files, running) {
   const blocked = (reason) => ({ group: "failed", reason });
   const missing = (reason) => ({ group: "missing", reason, action: "forget" });
   if (state === "running") return { group: "running", reason: entry.native ? "Active in this terminal · Herdr Core" : "Active in this terminal" };
+  if (entry.nativeSession) {
+    return { group: "saved", reason: `Remembered here. Codex ${entry.nativeSession} is active and takes this terminal's place in new snapshots.` };
+  }
   if (entry.live) return blocked(`Terminal busy with another ${AGENTS[entry.live].name} session.`);
   if (!snapshotAgent(rec.agent) || !validId(rec.session)) return blocked("Unknown agent or invalid session ID.");
   if (running.has(sessionIdentity(rec.agent, rec.session))) return blocked("Already running in another terminal.");
@@ -1198,7 +1201,8 @@ async function recovery([action, address, key]) {
     if (!terminalAddress(t.address) || (action && t.address !== address)) continue;
     const terminal = { address: t.address, where: t.labels?.where ?? null, title: t.title ?? "", pid: t.pid ?? null, live };
     const current = rec && identity === sessionIdentity(rec.agent, rec.session);
-    if (!current && t[NATIVE] && active === t[NATIVE].session) {
+    const nativeSession = !current && t[NATIVE] && active === t[NATIVE].session ? active : null;
+    if (nativeSession) {
       records.push({ t, entry: { ...terminal, rec: t[NATIVE], native: true, state: "running" } });
     }
     if (!rec) continue;
@@ -1206,7 +1210,7 @@ async function recovery([action, address, key]) {
       live: current,
       pid: t.pid ?? null, since: procs.get(t.pid)?.since,
     });
-    records.push({ t, entry: { ...terminal, rec, state } });
+    records.push({ t, entry: { ...terminal, rec, state, ...(nativeSession && { nativeSession }) } });
   }
   const files = recoveryFiles();
   const rows = [];
