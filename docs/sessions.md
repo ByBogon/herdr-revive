@@ -73,10 +73,14 @@ Open **Revive → Snapshots → New snapshot**, enter a name, review the current
 sessions and choose **Save snapshot**. The list shows each snapshot's date and
 session count. Choose **View** to see the saved sessions, folders, terminal and
 workspace labels, and available Git branch and worktree information. Select the
-trash icon and confirm **Delete** to remove a snapshot. The original sessions
-and terminals stay intact.
+trash icon and confirm **Delete** to remove a snapshot. In the detail view,
+the confirmation stays under the title as you scroll. The original sessions
+and terminals stay intact. **Esc** cancels a deletion or goes back one view.
+Use **Refresh** (`R`) to reload the list or the open snapshot.
 
-[Snapshot list](../previews/snapshots.png) · [Save a snapshot](../previews/new-snapshot.png) · [Restore results](../previews/snapshot-detail.png) · [Delete confirmation](../previews/delete-snapshot.png)
+[Snapshot list](../previews/snapshots.png) · [Save a snapshot](../previews/new-snapshot.png) · [Restore results](../previews/snapshot-detail.png) · [Delete from the list](../previews/delete-snapshot.png)
+
+These examples predate the shared header and the **Refresh** button.
 
 Choose **Restore snapshot** from a local space to request a new tab for each eligible session in
 its saved folder. Revive checks the local agent data and skips sessions that are already
@@ -123,7 +127,8 @@ subfolder exists in the commit.
 
 Revive records the approved request before creating the checkout or requesting
 a tab. Reopen Revive on the original terminal and use **Review worktree fork**
-to inspect the saved branch, path and result after an interruption. Revive
+to inspect the saved branch, path and result after an interruption. When only
+a saved request is available, **W** opens that review. Revive
 checks the registered checkout and looks for independent Codex session
 metadata after a possible tab request. Both the initial result and the review
 show the Git checkout and agent verification separately. If Revive cannot

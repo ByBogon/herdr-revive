@@ -103,7 +103,9 @@ latest release* when a newer release is out. To do it:
     preview supplies it. Long names and paths have full-text tooltips.
     Display launch flags as monospace chips. For agents with fork support,
     show **Fork right** (`F`), **Below** (`D`) and **New tab** (`T`).
-    Agents with worktree support also get **Fork into Worktree** (`W`).
+    For a running session with worktree support, show **Fork into Worktree**.
+    Show `W` only when available. If only a saved request is available,
+    `W` opens **Review worktree fork**.
     Keep disabled actions unavailable through keyboard shortcuts too.
     Explain missing transcripts, unverified folders or environment requirements.
     Offer **Resume** (`Enter`) for interrupted sessions and **Copy command**
@@ -138,7 +140,8 @@ latest release* when a newer release is out. To do it:
   - **Buttons**: solid on `accent` with `accent_foreground` (semibold), outline on
     `raised` with a `border`, 8px radius, 32px tall (28px small), the key in a 10px mono
     chip.
-- The list refreshes every 4 seconds while the dialog is open.
+- The session inventory refreshes every 4 seconds while the dialog is open.
+  Saved snapshots refresh on demand.
 - In a resumed pane, before the agent starts, one line in ANSI's own colors (so it follows
   the terminal's theme): `↻ Revive` in bold blue, `  resuming `, the agent's name in
   bold, ` session 9e458eb4`, and ` · REVIVE_AUTO=0 skips this` dim. When flags that lift
@@ -514,10 +517,11 @@ Not checked yet: a real reboot with a Muse session open.
   `.bashrc`) is taken out when bash's is written. A file without Revive in it is never
   rewritten by install or uninstall.
 - Hooks never fail an agent: every error is swallowed and the exit code is 0.
-- Under `herdr-app check` (Herdr's `checking()`, 0.1.16 and later) the dialog draws but
-  runs nothing: no engine, no refresh, no update check. `checking` is read from the
-  `herdr` module rather than imported by name, so an older Herdr, which has no such
-  export, still loads the mod.
+- Under `herdr-app check` (Herdr's `checking()`, 0.1.16 and later), render home,
+  the snapshot list, naming and detail panels, and the worktree preview with
+  sample data. Skip the engine, refresh timer and update check. Access
+  `checking` through the `herdr` module so older versions without that
+  export can still load the mod.
 
 ### Windows
 
@@ -644,10 +648,18 @@ to the main dialog. The list stays fixed during confirmation and execution.
 ## Session snapshots
 
 The Revive dialog's **Snapshots** view is available even with an empty terminal list.
-**Save snapshot** captures remembered local records using the same live terminal
+Choose **New snapshot** to enter a name and review the current sessions.
+**Save snapshot** then captures remembered local records using the same live terminal
 inventory as `list`. Verified Core sessions are also eligible. Other discovered
 sessions enter a snapshot only after **Remember**.
 The snapshot commands are separate from hooks, shell startup, Resume, and Fork.
+
+Keep the Revive header above each snapshot view. **View** opens the saved
+sessions and **Restore snapshot** reports each result on its row. **Refresh**
+(`R`) reloads the list or the open snapshot. Disable refresh during an action
+or deletion prompt and leave typing alone in the name field. Keep **Cancel**
+and **Delete** beside the selected list entry or under the fixed detail title.
+**Esc** cancels the prompt first, then returns to the list and finally to home.
 
 - `snapshot-save NAME`, `snapshot-list`, `snapshot-show ID`, and `snapshot-delete ID`
   operate on versioned JSON under `$XDG_STATE_HOME/herdr-revive/snapshots` (default
