@@ -46,14 +46,15 @@ else process.exit(2);
   writeFileSync(join(root, "ps"), `#!/bin/sh
 echo '${process.pid} 1 Sat Oct 31 18:49:55 2026 claude'
 `, { mode: 0o700 });
-  const cli = (...args) => spawnSync(process.execPath, [engine, ...args], { encoding: "utf8", env });
+  const nodeArgs = [];
+  const cli = (...args) => spawnSync(process.execPath, [...nodeArgs, engine, ...args], { encoding: "utf8", env });
   const run = (...args) => {
     const r = cli(...args);
     assert.equal(r.status, 0, r.stderr);
     return r.stdout && JSON.parse(r.stdout);
   };
 
-  return { root, home, state, inventory, env, git, cli, run };
+  return { root, home, state, inventory, env, git, cli, run, nodeArgs };
 }
 
 function nativeHarness(t) {
@@ -121,8 +122,8 @@ test("Core identifies a live daemon session for fork, recovery, snapshots and ex
   assert.equal(run("list").entries[0].unrecorded, undefined);
 });
 
-test("the worktree version check rejects an unrelated standalone release", POSIX_HARNESS, (t) => {
-  const { cwd, home, env, git, run } = nativeHarness(t);
+test("a worktree uses the verified standalone sibling only when the OS identifies it for the foreground PID", POSIX_HARNESS, (t) => {
+  const { cwd, home, env, git, run, nodeArgs } = nativeHarness(t);
   git(cwd, "init", "-q", "-b", "main");
   git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "initial");
   const releases = join(home, ".codex", "packages", "standalone", "releases");
@@ -132,11 +133,20 @@ test("the worktree version check rejects an unrelated standalone release", POSIX
     writeFileSync(join(dir, "codex"), `#!/bin/sh\necho codex-cli ${version}\n`, { mode: 0o700 });
     return dir;
   };
-  install("0.177.3");
-  env.PATH = install("0.177.4") + delimiter + env.PATH;
-  const [entry] = run("list", "--focus", "t1", "--worktree").entries;
-  assert.equal(entry.forkable, true);
-  assert.match(entry.worktree.reason, /verified with Codex 0.177.3/);
+  const sibling = join(install("0.177.3"), "codex");
+  const current = install("0.177.4");
+  env.PATH = current + delimiter + env.PATH;
+  // Intercept only the engine's OS probes before it imports the builtins.
+  // Production keeps its absolute lsof and /proc paths.
+  nodeArgs.push("--import", new URL("./helpers/standalone-probes.js", import.meta.url).href);
+  const preview = () => run("list", "--focus", "t1", "--worktree").entries[0].worktree;
+  env.TEST_EXE = sibling + ".other";
+  assert.match(preview().reason, /verified with Codex 0.177.3/);
+  env.TEST_EXE = sibling;
+  const approved = preview();
+  assert.equal(approved.bin, sibling);
+  const request = run("worktree-create", "t1", JSON.stringify(approved), "forked");
+  assert.equal(request.argv[0], sibling);
 });
 
 test("Core state must be private, current, local and corroborated by the Codex conversation", POSIX_HARNESS, (t) => {
