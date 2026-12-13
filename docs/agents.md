@@ -47,7 +47,8 @@ lack the terminal identity. You can leave the daemon enabled.
 On macOS and Linux, Revive can identify a running session in a kept local
 terminal using Herdr Core's private resume record. Look for **Herdr Core**
 in the dialog. **Fork**, **Recovery** and **Snapshots** work while the
-session is active. Choose **Remember** to keep a Revive record after it stops.
+session is active. When available, choose **Remember** to keep a Revive
+record after it stops. Revive preserves any older record on the terminal.
 [Worktree forks](sessions.md#fork-into-worktree) also require a verified CLI build.
 
 - A current hook record takes priority. Core discovery requires a matching

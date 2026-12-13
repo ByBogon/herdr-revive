@@ -176,12 +176,39 @@ test("Core state must be private, current, local and corroborated by the Codex c
   assert.notEqual(cli("snapshot-save", "Invalid").status, 0);
 });
 
+test("a stale hook record blocks Remember but leaves the active Core session available", POSIX_HARNESS, (t) => {
+  const { live, session, publish, inventory, run, cli } = nativeHarness(t);
+  const older = "019abcde-1234-7890-8123-123456789abd";
+  live.labels = { "revive.agent": "codex", "revive.session": older, "revive.cwd": live.foreground.cwd,
+    "revive.foreground": "799:Sat Oct 31 18:49:55 2020" };
+  publish();
+  const [entry] = run("list", "--focus", "t1").entries;
+  assert.ok(entry.native && entry.unrecorded && entry.forkable);
+  assert.equal(entry.rec.session, session);
+  assert.equal(entry.rememberable, false);
+  assert.match(entry.rememberWhy, /already remembers another session/);
+  assert.deepEqual(run("snapshot-save", "Active").entries.map(e => e.session), [session]);
+  for (const args of [["--dry-run"], []]) {
+    const result = cli("adopt", "t1", ...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /already has a remembered session/);
+    assert.deepEqual(JSON.parse(readFileSync(inventory))[0].labels, live.labels);
+  }
+});
+
 test("a current SessionStart takes priority over a different Core record", POSIX_HARNESS, (t) => {
-  const { live, publish, run } = nativeHarness(t);
+  const { live, publish, inventory, run, cli } = nativeHarness(t);
   const other = "019abcde-1234-7890-8123-123456789abd";
   live.labels = { "revive.agent": "codex", "revive.session": other, "revive.cwd": live.foreground.cwd, "revive.at": String(Date.now()) };
   publish();
-  assert.equal(run("list").entries[0].rec.session, other);
+  const [entry] = run("list").entries;
+  assert.equal(entry.rec.session, other);
+  assert.equal(entry.native, undefined);
+  assert.equal(entry.rememberable, undefined);
+  for (const args of [["--dry-run"], []]) {
+    assert.match(cli("adopt", "t1", ...args).stderr, /already has a remembered session/);
+    assert.deepEqual(JSON.parse(readFileSync(inventory))[0].labels, live.labels);
+  }
   assert.deepEqual(run("recovery").entries.map(row => row.rec.session), [other]);
 });
 

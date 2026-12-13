@@ -126,7 +126,8 @@ latest release* when a newer release is out. To do it:
       with nothing on record gets the same card without an id or buttons, and a note
       that Revive has no record of it, so it can't be forked or brought back; for Codex
       the note suggests sending a first message and refreshing. A verified live
-      Codex session shows *Herdr Core* and offers **Remember** for persistence.
+      Codex session shows *Herdr Core*. Offer **Remember** for persistence
+      only when eligible. An older record disables the button with a reason.
       Without an agent: a dashed `border` card with a terminal icon, *No agent in this
       terminal* and *Start one here and Revive remembers it from its first message.*
       (*Looking…* until the first list). On another machine: the same card, *The focused
@@ -675,7 +676,8 @@ to the main dialog. The list stays fixed during confirmation and execution.
 
 The Revive dialog's **Snapshots** view is available even with an empty terminal list.
 **Save snapshot** captures remembered local records using the same live terminal
-inventory as `list`. Verified Core sessions are also eligible. Other discovered
+inventory as `list`. A verified live Core session takes the terminal's snapshot
+slot while an older remembered session stays in Recovery. Other discovered
 sessions enter a snapshot only after **Remember**.
 The snapshot commands are separate from hooks, shell startup, Resume, and Fork.
 

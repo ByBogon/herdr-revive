@@ -39,7 +39,10 @@ node ~/.config/herdr-app/mods/revive/revive.mjs adopt
 
 A live Codex session marked **Herdr Core** already supports snapshots, forks
 and the Recovery dashboard. **Remember** saves it on the terminal for later
-recovery. [How Codex identification works](agents.md#codex).
+recovery. If the terminal already remembers another session, **Remember**
+is disabled. The older record stays in Recovery. While the Core session
+is active, new snapshots include only that session for this terminal.
+[How Codex identification works](agents.md#codex).
 
 For other agents, start a new session after installation. See
 [how Revive finds running agents](agents.md#general).

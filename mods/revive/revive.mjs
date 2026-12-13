@@ -766,8 +766,13 @@ function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot =
       entry.unrecorded = true;
       // Only a session found for sure can be remembered (`adopt`): false, with
       // why, while Claude Code's start folder can't be told; absent for the others.
-      if (REMEMBERABLE.includes(live)) entry.rememberable = !found.why;
-      if (REMEMBERABLE.includes(live) && found.why) entry.rememberWhy = found.why;
+      if (REMEMBERABLE.includes(live)) {
+        // hc label has no compare-and-set. As in adoption(), preserve even
+        // an older record instead of risking a concurrent SessionStart.
+        const why = readRecord(t.labels) ? "this terminal already remembers another session" : found.why;
+        entry.rememberable = !why;
+        if (why) entry.rememberWhy = why;
+      }
     }
   }
   // An agent running with nothing on record: the dialog still names it, and its folder.
@@ -786,9 +791,9 @@ async function list(args) {
   const entries = terminals.map((t) => describe(t, since(t.pid), focus, since(t.foreground?.pid), procs)).filter((e) => e.rec || e.address === focus);
   // As adopt decides: a session found in two terminals, or already on record
   // in another, can't be remembered from either.
-  const taken = new Set(entries.filter((e) => e.rec && !e.unrecorded).map((e) => e.rec.session));
+  const taken = new Set(terminals.map(t => readRecord(t.labels)?.session).filter(Boolean));
   const seen = new Map();
-  for (const e of entries) if (e.unrecorded) seen.set(e.rec.session, (seen.get(e.rec.session) ?? 0) + 1);
+  for (const e of entries) if (e.rememberable) seen.set(e.rec.session, (seen.get(e.rec.session) ?? 0) + 1);
   for (const e of entries) {
     if (!e.unrecorded || !e.rememberable) continue;
     const why = taken.has(e.rec.session) ? "its session is already remembered in another terminal"
