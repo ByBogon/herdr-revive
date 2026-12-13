@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { AGENTS } from "../mods/revive/lib/core.js";
 import { openWorktreeFork } from "../mods/revive/lib/runtime.js";
 import { readWorktreeJournal, writeWorktreeJournal } from "../mods/revive/lib/snapshots.js";
@@ -14,7 +14,7 @@ const gitAvailable = spawnSync("git", ["--version"]).status === 0;
 const gitTest = { skip: !gitAvailable && "requires Git on PATH" };
 
 function repository(t) {
-  const parent = realpathSync(mkdtempSync(join(tmpdir(), "revive worktrees ")));
+  const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "revive worktrees ")));
   t.after(() => rmSync(parent, { force: true, recursive: true }));
   const root = join(parent, "source");
   const sub = join(root, "dir with spaces");
@@ -68,7 +68,7 @@ test("linked worktree, detached HEAD and an uncommitted subfolder", gitTest, asy
   assert.equal(preview.rootFallback, true);
   assert.equal(preview.folder, preview.target);
   assert.equal(preview.common, (await inspectWorktree(root)).common);
-  assert.ok(preview.reservation.startsWith(join(parent, "revive-")));
+  assert.equal(relative(parent, preview.reservation), `revive-${preview.id}`);
   assert.equal((await create(preview, "from-detached", untracked)).folder, preview.target);
 });
 

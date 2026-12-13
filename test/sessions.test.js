@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentDirs, claudeProject, claudeStartFolder, findSession, sessionDir } from "../mods/revive/lib/sessions.js";
+import { agentDirs, claudeProject, claudeStartFolder, findSession, savedCodexFork, sessionDir } from "../mods/revive/lib/sessions.js";
 import { codexPrompt } from "../mods/revive/lib/core.js";
 
 const A = "11111111-1111-4111-8111-111111111111";
@@ -118,6 +118,32 @@ const rollout = (dirs, { id, cwd = CWD, start = T0 + 3_000, message = "fix the b
   at(file, written);
 };
 const codexArgv = (prompt) => ["node", "/npm/codex/bin/codex.js", "--no-daemon", "-c", "features.hooks=false", ...(prompt ? [prompt] : [])];
+
+test("a saved Codex fork needs one distinct child matching the source, folder and filename", () => {
+  const dirs = agentDirs({ HOME: home() });
+  const folder = join(dirs.codex, "fork");
+  const day = join(dirs.codex, "sessions", "2026", "10", "31");
+  mkdirSync(day, { recursive: true });
+  const save = (fileId, id, parent, cwd, written = T0) => {
+    const file = join(day, `rollout-test-${fileId}.jsonl`);
+    writeFileSync(file, JSON.stringify({ type: "session_meta", payload: { id, cwd, forked_from_id: parent } }) + "\n");
+    at(file, written);
+  };
+  const find = () => savedCodexFork(A, folder, T0, dirs);
+  save(A, A, A, folder);
+  save(B, B, A, join(folder, "other"));
+  save(C, C, B, folder);
+  assert.equal(find(), null);
+  save(B, C, A, folder);
+  assert.equal(find(), null);
+  save(B, B, A, folder, T0 - 60_000);
+  assert.equal(find(), null);
+  assert.equal(savedCodexFork(A, folder, undefined, dirs), B, "older journals have no launch time");
+  save(B, B, A, folder);
+  assert.equal(find(), B);
+  save(C, C, A, folder);
+  assert.equal(find(), null, "ambiguous records must not complete a request");
+});
 
 test("codex: the one rollout in the folder, started since the process, whose first message is on its command line", () => {
   const dirs = agentDirs({ HOME: home() });

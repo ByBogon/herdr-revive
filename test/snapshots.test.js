@@ -668,8 +668,19 @@ test("worktree fork revalidates the live source and keeps its new identity in sn
   assert.notEqual(second.target, request.target);
   assert.equal(second.argv.at(-1), sourceId);
   const secondChild = "019abcde-1234-7890-8123-123456789abe";
+  // The dialog closed before the first poll and the child has since exited.
+  // Neither the first fork in another folder nor an unrelated parent counts.
+  inventoryOf(original);
+  rollout(secondChild, second.folder, forkId);
+  assert.equal(preview().review.stage, "launch-attempted");
   rollout(secondChild, second.folder, sourceId);
-  inventoryOf(original, terminal("t3", secondChild, second.folder, second.argv));
+  const afterExit = preview();
+  assert.equal(afterExit.review.stage, "completed");
+  assert.equal(afterExit.review.child, secondChild);
+  assert.ok(afterExit.id && afterExit.id !== secondPreview.id);
+  const retry = run("worktree-create", "t1", JSON.stringify(secondPreview), "second-fork");
+  assert.equal(retry.pending.child, secondChild);
+  assert.equal(retry.argv, undefined);
   const secondStatus = run("worktree-status", "t1", secondPreview.id);
   assert.equal(secondStatus.session, secondChild);
   assert.equal(secondStatus.checkoutMatches, true);
@@ -681,6 +692,10 @@ test("worktree fork revalidates the live source and keeps its new identity in sn
   assert.equal(replay.pending.child, forkId);
   assert.equal(replay.argv, undefined);
   assert.equal(preview().review.child, secondChild);
+  const { review: completed, ...thirdPreview } = afterExit;
+  const third = run("worktree-create", "t1", JSON.stringify(thirdPreview), "third-fork");
+  assert.notEqual(third.target, second.target);
+  assert.equal(third.argv.at(-1), sourceId);
   inventoryOf(terminal("t1", forkId, request.folder, ["codex"]));
   assert.equal(preview().review, undefined);
   assert.ok(preview().id);

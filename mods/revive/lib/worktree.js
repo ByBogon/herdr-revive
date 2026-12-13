@@ -178,6 +178,7 @@ export async function submitWorktreeOperation(approved, branch, { read, write, r
   // A lost response can leave this stage even if Herdr never saw the request.
   // Only the first response may send it. Reopen always observes, never resends.
   record.stage = "launch-attempted";
+  record.launchedAt = Date.now();
   write(record);
   return { ...result, session: request.session, argv: request.argv };
 }

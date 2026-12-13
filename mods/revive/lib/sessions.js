@@ -9,7 +9,7 @@
 // revive.mjs, and optionally a finder below.
 
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { codexPrompt, validId, sessionIdentity, canonicalSession } from "./core.js";
 
@@ -245,7 +245,7 @@ function codexUserText(entry) {
 }
 
 /** A rollout's session, folder and start, and its first message: `{ id, cwd, at, message }`. */
-function codexHead(path) {
+function codexHead(path, metadataOnly = false) {
   const head = { id: null, cwd: null, at: null, message: null, forkedFrom: null };
   eachHeadEntry(path, (entry) => {
     if (entry.type === "session_meta" && head.id === null) {
@@ -254,7 +254,7 @@ function codexHead(path) {
       head.cwd = typeof p.cwd === "string" ? p.cwd : null;
       head.forkedFrom = p.forked_from_id ?? null;
       head.at = Date.parse(p.timestamp ?? entry.timestamp ?? "");
-      return false;
+      return metadataOnly;
     }
     head.message = codexUserText(entry);
     return head.message !== null;
@@ -322,6 +322,28 @@ export function codexConversation(session, { dirs = agentDirs(), requireMessage 
     if (canonicalSession("codex", head.id) === id && (!requireMessage || head.message?.trim())) return head;
   }
   return null;
+}
+
+// A worktree has a unique destination. If the child exited before the first
+// poll, its saved session_meta can still identify it without reading messages.
+export function savedCodexFork(source, folder, launchedAt, dirs = agentDirs()) {
+  const parent = canonicalSession("codex", source);
+  let child = null;
+  for (const { day, name } of codexSessionFiles(join(dirs.codex, "sessions"))) {
+    const id = /-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/i.exec(name)?.[1]?.toLowerCase();
+    if (!id || id === parent) continue;
+    const path = join(day, name);
+    let stat;
+    try { stat = lstatSync(path); } catch { continue; }
+    if (!stat.isFile() || (Number.isFinite(launchedAt) && stat.mtimeMs < launchedAt - 1000)) continue;
+    const head = codexHead(path, true);
+    if (!validId(head.id) || canonicalSession("codex", head.id) !== id ||
+        !validId(head.forkedFrom) || canonicalSession("codex", head.forkedFrom) !== parent ||
+        !head.cwd || !isAbsolute(head.cwd) || !sameFolder(head.cwd, folder)) continue;
+    if (child && child !== id) return null;
+    child = id;
+  }
+  return child;
 }
 
 // Exact on-disk evidence for a snapshot launch. This is independent of the

@@ -44,7 +44,7 @@ import {
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
   canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession, command,
 } from "./lib/core.js";
-import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSessionFiles, findSession, sessionDir, snapshotSessionOnDisk } from "./lib/sessions.js";
+import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSessionFiles, findSession, savedCodexFork, sessionDir, snapshotSessionOnDisk } from "./lib/sessions.js";
 import { canStartWorktree, inspectWorktree, reconcileWorktree, submitWorktreeOperation } from "./lib/worktree.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { VERSION } from "./lib/update.js";
@@ -1000,8 +1000,8 @@ function worktreeJournal(address) {
 
 async function worktreeOutcome(record, journal) {
   return reconcileWorktree(record, {
-    findChild: async ({ session, preview }) =>
-      (await findWorktreeChild(session, preview.folder).catch(() => ({}))).session,
+    findChild: async ({ session, preview, launchedAt }) =>
+      findWorktreeChild(session, preview.folder, launchedAt).catch(() => null),
     save: journal.write,
   });
 }
@@ -1027,8 +1027,13 @@ async function worktreeStatus([address, id]) {
   return { session: outcome.child, checkoutMatches: outcome.checkoutMatches, text: outcome.text };
 }
 
-async function findWorktreeChild(source, folder) {
+async function findWorktreeChild(source, folder, launchedAt) {
   if (!snapshotId(source, "codex") || !vetSnapshotFolder(folder)) throw new Error("The destination folder could not be verified.");
+  const live = await liveWorktreeChild(source, folder).catch(() => null);
+  return live ?? savedCodexFork(source, folder, launchedAt);
+}
+
+async function liveWorktreeChild(source, folder) {
   const terminals = await listTerminals({ localOnly: true });
   for (const t of terminals) {
     if (liveAgent(t) !== "codex" || !t.foreground?.pid || vetSnapshotFolder(t.foreground.cwd ?? t.cwd) !== folder) continue;
@@ -1036,12 +1041,12 @@ async function findWorktreeChild(source, folder) {
     const since = procs.get(t.foreground.pid)?.since;
     if (!since) continue;
     const { rec, state } = describe(t, procs.get(t.pid)?.since, null, since, procs, { forSnapshot: true });
-    if (!rec || state !== "running" || rec.session === source) continue;
+    if (!rec || state !== "running" || sessionIdentity("codex", rec.session) === sessionIdentity("codex", source)) continue;
     const conversation = codexConversation(rec.session, { requireMessage: false });
     if (canonicalSession("codex", conversation?.forkedFrom) === canonicalSession("codex", source) &&
-        vetSnapshotFolder(conversation.cwd) === folder) return { session: rec.session };
+        vetSnapshotFolder(conversation.cwd) === folder) return rec.session;
   }
-  return {};
+  return null;
 }
 
 // A dashboard action must still refer to the same record and foreground

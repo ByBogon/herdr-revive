@@ -508,8 +508,10 @@ Not checked yet: a real reboot with a Muse session open.
   It records a possible launch before handing the command to the UI. The UI
   polls `worktree-status` for an independent Codex rollout with the original ID
   as parent. The Codex command uses `--cd` and `--no-daemon` with existing fork
-  flags. Reopening reconciles the journal with Git and the terminal inventory
-  without resubmitting the request. The journal records the verified child ID
+  flags. Reopening reconciles the journal with Git and the terminal inventory.
+  If the child has exited, a single saved Codex rollout matching the parent
+  ID and destination can complete the request without opening another tab.
+  The journal records the verified child ID
   and completion. Each subsequent request claims an exclusive successor slot,
   so earlier request IDs remain safe to replay. Review reports Git checkout
   drift separately from agent verification. Partial resources stay available
