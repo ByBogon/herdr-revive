@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { readRecord } from "../mods/revive/lib/core.js";
+import { cameBack, readRecord } from "../mods/revive/lib/core.js";
 import { recoveryBatch, runRecovery } from "../mods/revive/lib/runtime.js";
 import { POSIX_HARNESS } from "./helpers/platform.js";
 
@@ -50,6 +50,12 @@ else if (cmd === "get") console.log(JSON.stringify(t));
 else if (cmd === "send") {
   if (process.env.HC_TERMINAL_ID || t.reject) process.exit(1);
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([address, ...args]) + "\\n");
+  // SessionStart may finish before the engine reads the terminal again.
+  if (t.start) {
+    Object.assign(t.labels, { "revive.foreground": "123:now", "revive.failed": "" }, t.start);
+    t.foreground = { pid: 123, argv: [t.labels["revive.agent"]] };
+    fs.writeFileSync(path, JSON.stringify(terminals));
+  }
 } else if (cmd === "label") {
   for (const arg of args) {
     const [name, value] = arg.split("=");
@@ -97,6 +103,50 @@ test("the dashboard groups local records, explains blockers and excludes unremem
   assert.match(rows[6].reason, /another terminal/);
   assert.match(rows[7].warning, /Continue/);
   assert.match(rows[8].reason, /CLAUDE_CONFIG_DIR/);
+});
+
+test("a different foreground agent leaves the remembered session visible but blocked", POSIX_HARNESS, t => {
+  const { terminal, list, write, cli, sent } = harness(t);
+  const saved = terminal("t1", { where: "Project / 1" });
+  write(saved);
+  const [{ key }] = list();
+  write({ ...saved, foreground: { pid: process.pid, argv: ["codex"] } },
+    terminal("t2", {}, { foreground: { pid: process.pid, argv: ["pi", "--session", id] } }),
+    terminal("t3", { "revive.session": id }));
+  const rows = list();
+  assert.deepEqual(rows.map(r => r.address), ["t1", "t2", "t3"]);
+  assert.equal(rows[0].where, "Project / 1");
+  for (const row of rows.slice(0, 2)) {
+    assert.equal(row.rec.agent, "pi");
+    assert.equal(row.rec.session, row.address);
+    assert.equal(row.group, "failed");
+    assert.match(row.reason, /busy/i);
+    assert.equal(row.action, undefined);
+  }
+  assert.match(rows[2].reason, /another terminal/);
+  assert.equal(cli("resume", "t1", key).status, 1);
+  assert.equal(sent(), "");
+});
+
+test("a fast SessionStart still produces the came-back notice for the resumed session", POSIX_HARNESS, t => {
+  const { terminal, list, write, cli } = harness(t);
+  write(terminal("t1", { "revive.failed": "100", "revive.resumed": "50" }, { start: {} }));
+  const [{ key }] = list();
+  const before = Date.now();
+  assert.equal(cli("resume", "t1", key).status, 0);
+  const back = cameBack(list(), { seen: 50 });
+  assert.deepEqual(back.list.map(row => row.address), ["t1"]);
+  assert.ok(back.latest >= before);
+});
+
+test("a session or agent replacing the record during delivery gets no resume mark", POSIX_HARNESS, t => {
+  const { terminal, list, write, cli, read } = harness(t);
+  for (const start of [{ "revive.session": "other" }, { "revive.agent": "omp" }]) {
+    write(terminal("t1", {}, { start }));
+    const [{ key }] = list();
+    assert.equal(cli("resume", "t1", key).status, 0);
+    assert.equal(readRecord(read()[0].labels).resumed, null);
+  }
 });
 
 test("a returned Codex rollout cancels cleanup and a permission override requires an individual resume", POSIX_HARNESS, t => {

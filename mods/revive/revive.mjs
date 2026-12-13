@@ -286,7 +286,7 @@ async function hook(args = []) {
 
   if (recordsSession) {
     if (!key) return skip(`no known agent in ${JSON.stringify(argv.slice(0, 2))}`);
-    const same = rec?.session === session;
+    const same = rec && sessionIdentity(rec.agent, rec.session) === sessionIdentity(key, session);
     let flags = carriedFlags(key, argv);
     try {
       const resumed = JSON.parse(process.env.REVIVE_RESUME ?? "null");
@@ -317,9 +317,9 @@ async function hook(args = []) {
       foreground: foregroundStamp(terminal.foreground?.pid, table.get(target)?.since),
       ended: null,
       failed: null,
-      // The same session starting again (a resume, a compaction) keeps its
-      // "resumed" mark; a new one starts without.
-      resumed: same ? rec.resumed : null,
+      // A dashboard resume can land between this hook's read and write.
+      // Leave its timestamp untouched unless a new session takes over.
+      ...(same ? {} : { resumed: null }),
     }, terminal.labels));
     try { releaseOpen(key, session); } catch { /* A failed cleanup must not fail a recording hook. */ }
     // agy has no SessionEnd: a detached waiter settles the record when agy exits.
@@ -970,6 +970,7 @@ function recoveryInfo(t, entry, procs, files, running) {
   const blocked = (reason) => ({ group: "failed", reason });
   const missing = (reason) => ({ group: "missing", reason, action: "forget" });
   if (state === "running") return { group: "running", reason: "Active in this terminal" };
+  if (entry.live) return blocked(`Terminal busy with another ${AGENTS[entry.live].name} session.`);
   if (!snapshotAgent(rec.agent) || !validId(rec.session)) return blocked("Unknown agent or invalid session ID.");
   if (running.has(sessionIdentity(rec.agent, rec.session))) return blocked("Already running in another terminal.");
   const elapsed = Date.now() - rec.resumed;
@@ -1005,15 +1006,29 @@ async function recovery([action, address, key]) {
   const wrapped = terminals.some(t => t.foreground?.pid !== t.pid && promptShell(t.foreground?.argv ?? []));
   const procs = pids.length ? await processes(wrapped ? null : [...new Set(pids)]) : new Map();
   primeOwners(terminals);
-  const records = terminals.map(t => ({
-    t, entry: describe(t, procs.get(t.pid)?.since, null, procs.get(t.foreground?.pid)?.since, procs),
-  }));
-  const running = new Set(records.filter(({ entry: e }) => e.state === "running")
-    .map(({ entry: e }) => sessionIdentity(e.rec.agent, e.rec.session)));
+  // Recovery lists the saved record even when another conversation occupies
+  // its terminal. Track the actual foreground separately for duplicate checks.
+  const running = new Set();
+  const records = [];
+  for (const t of terminals) {
+    const rec = loadRecord(t.labels, t.address);
+    const live = foregroundGone(t, procs) ? null : liveAgent(t);
+    const fgSince = procs.get(t.foreground?.pid)?.since;
+    let active = live && currentIdentity(t, live, rec, fgSince);
+    if (live && !active) active = live === rec?.agent ? rec.session : runningSession(t, live, fgSince)?.session;
+    const identity = active && sessionIdentity(live, active);
+    if (identity) running.add(identity);
+    if (!rec || !terminalAddress(t.address) || (action && t.address !== address)) continue;
+    const state = stateOf(rec, {
+      live: identity === sessionIdentity(rec.agent, rec.session),
+      pid: t.pid ?? null, since: procs.get(t.pid)?.since,
+    });
+    const entry = { address: t.address, where: t.labels?.where ?? null, title: t.title ?? "", pid: t.pid ?? null, live, rec, state };
+    records.push({ t, entry });
+  }
   const files = recoveryFiles();
   const rows = [];
   for (const { t, entry } of records) {
-    if (!terminalAddress(t.address) || !entry.rec || entry.unrecorded || (action && t.address !== address)) continue;
     const info = recoveryInfo(t, entry, procs, files, running);
     rows.push({ ...entry, ...info, key: recoveryKey(t, entry.rec) });
   }
@@ -1077,7 +1092,15 @@ async function resume(args, expected = null) {
     // recorded another session while Core was waiting for a draft to clear.
     try {
       const current = await getTerminal(t);
-      if (current.pid === terminal.pid && recoveryKey(terminal, loadRecord(current.labels, t)) === expected) await label(t, mark);
+      const latest = loadRecord(current.labels, t);
+      // SessionStart refreshes foreground, shell and flags and clears failed.
+      // Only identity must survive delivery; never mark a replacement or
+      // overwrite a newer resume or failure.
+      if (current.address === t && current.state === "live" && current.pid === terminal.pid && latest &&
+          sessionIdentity(latest.agent, latest.session) === sessionIdentity(rec.agent, rec.session) &&
+          latest.resumed === rec.resumed && (!latest.failed || latest.failed === rec.failed)) {
+        await label(t, mark);
+      }
     } catch { throw new Error("Resume sent, but recording it failed. Check the terminal."); }
   }
 }
