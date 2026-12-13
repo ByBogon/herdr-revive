@@ -221,7 +221,9 @@ test("Core state must be private, current, local and corroborated by the Codex c
   writeFileSync(rollout, JSON.stringify({ type: "session_meta", payload: { id: session, cwd: live.foreground.cwd } }));
   absent();
   assert.deepEqual(run("recovery").entries, []);
-  assert.notEqual(cli("snapshot-save", "Invalid").status, 0);
+  const invalid = cli("snapshot-save", "Invalid");
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /There are no eligible sessions to save/);
 });
 
 test("a stale hook record blocks Remember but leaves the active Core session available", POSIX_HARNESS, (t) => {
