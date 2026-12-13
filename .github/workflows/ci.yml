@@ -22,7 +22,7 @@ jobs:
         # macOS too: the mod runs there, with zsh by default and a symlinked /tmp.
         # Windows: the PowerShell block and resume script run in pwsh and in Windows PowerShell 5.1.
         os: [ubuntu-latest, windows-latest]
-        node: [20, 22]
+        node: [22, 24]
     defaults:
       run:
         # Git Bash on Windows, so every step reads the same on both.
@@ -36,7 +36,9 @@ jobs:
         run: for f in mods/revive/*.js mods/revive/*.mjs mods/revive/lib/*.js; do node --check "$f" || exit 1; done
       - name: Mod manifest and keys are JSON
         run: node -e "for (const f of ['mods/revive/mod.json', 'mods/revive/package.json', 'keys.json']) JSON.parse(require('fs').readFileSync(f, 'utf8'))"
+      - name: Install development dependencies
+        run: npm ci --ignore-scripts
+      - name: Lint
+        run: npm run lint
       - name: Test
-        # npm test's command, with the glob expanded by bash: npm runs scripts with cmd on
-        # Windows, which leaves it as is, and Node 20's --test doesn't expand it either.
-        run: node --test test/*.test.js
+        run: npm test

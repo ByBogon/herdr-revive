@@ -788,7 +788,7 @@ test("a hook that runs while herdr-core is down never calls hc, which would star
 });
 
 test("a hook with herdr-core up calls hc, without the agent's CLAUDE_CODE_* variables", POSIX_HARNESS, async () => {
-  const { dir, calls, hook } = callLog();
+  const { dir, calls } = callLog();
   const sock = join(dir, "core.sock");
   const server = createServer((c) => c.end());
   await new Promise((ok) => server.listen(sock, ok));

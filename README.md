@@ -28,7 +28,7 @@ You can pick up where you left off without searching through session histories.
 
 ## Quick start
 
-You'll need **Herdr desktop 0.1.9+**, **Node.js 20+** and a [compatible agent](#supported-agents).
+You'll need **Herdr desktop 0.1.9+**, **Node.js 22+** and a [compatible agent](#supported-agents).
 Use zsh or bash on macOS and Linux. Windows supports PowerShell 7, Windows PowerShell 5.1
 and [WSL](docs/setup.md#wsl).
 

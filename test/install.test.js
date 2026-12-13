@@ -568,7 +568,7 @@ test("a CLI in ~/.local/bin counts even when PATH doesn't have it", () => {
 });
 
 test("uninstall still cleans an agent whose CLI is gone", () => {
-  const { home, bin, run, json } = agentsHome({ factory: false });
+  const { bin, run, json } = agentsHome({ factory: false });
   run("install", "--no-shell");
   rmSync(join(bin, "cursor-agent"));
   run("uninstall");
@@ -810,7 +810,7 @@ test("agy hooks add a revive group with SessionStart and Stop beside other group
 });
 
 test("agy hooks install into ~/.gemini/config/hooks.json, respect --no-agy, and require agy CLI", () => {
-  const { home, run, json } = agentsHome({ factory: false, cursor: false, agy: true });
+  const { run, json } = agentsHome({ factory: false, cursor: false, agy: true });
   run("install", "--no-shell");
   const hooks = json(".gemini", "config", "hooks.json");
   assert.ok(hasAgyHooks(hooks));
