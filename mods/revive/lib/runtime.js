@@ -1,3 +1,5 @@
+import { sessionIdentity } from "./core.js";
+
 // Herdr 0.1.19 runs exec() inside the selected WSL distro, while appHome()
 // still names the Windows folder containing this mod.
 const inWsl = (api) => {
@@ -25,4 +27,47 @@ export function engineRunner(api) {
     if (r.code !== 0) return { ok: false, error: (r.stderr || r.stdout).trim() || `revive.mjs exited ${r.code}` };
     return { ok: true, out: r.stdout };
   };
+}
+
+// The engine holds the per-session ticket across dialogs. Never send its
+// bookkeeping token to terminal.open.
+export async function restoreSnapshot(snapshot, { prepare, release, acknowledge, canSubmit, open, local, onResult }) {
+  const seen = new Set();
+  for (const [index, entry] of snapshot.entries.entries()) {
+    const key = entry.agent && entry.session ? sessionIdentity(entry.agent, entry.session) : null;
+    let result, pendingToken;
+    try {
+      if (key && seen.has(key)) result = "duplicate";
+      else if (!local()) result = "remote-space";
+      else {
+        const { reason, token, pending, launchBy, agent, session } = await prepare(snapshot.id, index);
+        if (reason) { result = reason; pendingToken = pending; }
+        else {
+          try {
+            if (launchBy !== undefined && Date.now() > launchBy) result = "expired";
+            else {
+              const request = await canSubmit(snapshot.id, index, token);
+              if (request.reason) result = request.reason;
+              else if (!local()) result = "remote-space";
+              else if (launchBy !== undefined && Date.now() > launchBy) result = "expired";
+              else {
+                const { argv, folder, place } = request;
+                try { await open({ argv, folder, place }); result = "requested"; }
+                catch { result = "open-failed"; }
+              }
+            }
+          } catch { result = "check-failed"; }
+          if (token && result === "requested") {
+            try { await acknowledge(agent, session, token); }
+            catch { result = "ack-failed"; pendingToken = token; }
+          } else if (token) {
+            try { await release(agent, session, token); }
+            catch { result = "release-failed"; pendingToken = token; }
+          }
+        }
+      }
+    } catch { result ??= "check-failed"; }
+    if (key && ["requested", "pending", "ack-failed", "already-running"].includes(result)) seen.add(key);
+    onResult(index, result, pendingToken);
+  }
 }

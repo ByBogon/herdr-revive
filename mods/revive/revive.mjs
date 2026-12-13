@@ -10,6 +10,8 @@
 //                                 resume a session lost to a restart, or nothing
 //   revive.mjs failed             the resume printed by `check` gave up at once
 //   revive.mjs list [--focus T]   every remembered session, as JSON, for the dialog
+//   revive.mjs snapshot-{save,list,show,delete,prepare}
+//                                 save or reopen a named set of local sessions
 //   revive.mjs resume T           resume T's session in T's shell
 //   revive.mjs forget [T] --session S
 //                                 S, on record in T (this terminal by default),
@@ -32,17 +34,21 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, renameSync, realpathSync, readlinkSync, rmSync, statSync, lstatSync, symlinkSync, chmodSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
   AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs, forgetArgs, recordArgs,
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
-  isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore,
+  canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession,
 } from "./lib/core.js";
-import { agentDirs, claudeProject, claudeStartFolder, findSession } from "./lib/sessions.js";
+import { agentDirs, claudeProject, claudeStartFolder, findSession, snapshotSessionOnDisk } from "./lib/sessions.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { VERSION } from "./lib/update.js";
+import {
+  deleteSnapshot, listSnapshots, readSnapshot, saveSnapshot, snapshotAgent, snapshotFlags,
+  snapshotFolder, snapshotId, terminalAddress, validateSnapshotName, workspaceLabel, reserveOpen, releaseOpen, readyOpen, canSubmit,
+} from "./lib/snapshots.js";
 
 const run = promisify(execFile);
 
@@ -117,9 +123,17 @@ function coreUp(socket = process.env.HC_TERMINAL_SOCKET) {
 const getTerminal = async (t) => JSON.parse(await hc(["get", t, "--json"]));
 const label = (t, args) => (args.length ? hc(["label", t, ...args]) : null);
 
-async function listTerminals() {
-  const { terminals = [] } = JSON.parse(await hc(["ls", "--json"]));
-  const all = await Promise.all(terminals.map((x) => getTerminal(x.address).catch(() => null)));
+async function listTerminals({ localOnly = false } = {}) {
+  const inventory = JSON.parse(await hc(["ls", "--json"]));
+  if (localOnly && !Array.isArray(inventory.terminals)) throw new Error("Couldn't verify the local terminal inventory. Try again.");
+  const { terminals = [] } = inventory;
+  const all = await Promise.all(terminals.filter((t) => !localOnly || terminalAddress(t.address)).map(async (x) => {
+    try { return await getTerminal(x.address); }
+    catch {
+      if (localOnly) throw new Error("Couldn't verify the local terminal inventory. Try again.");
+      return null;
+    }
+  }));
   return all.filter((t) => t && t.state === "live");
 }
 
@@ -212,6 +226,9 @@ const hintOf = (args) => {
   return i >= 0 && Object.prototype.hasOwnProperty.call(AGENTS, args[i + 1]) ? args[i + 1] : null;
 };
 
+// The shell may outlive several agents and a PID can be reused after a restart.
+const foregroundStamp = (pid, since) => pid && since ? `${pid}:${since}` : null;
+
 async function hook(args = []) {
   // REVIVE_DEBUG=1 in the agent's environment: why a hook recorded nothing, on stderr.
   const skip = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive hook: ${why}\n`); };
@@ -295,12 +312,14 @@ async function hook(args = []) {
       shell: terminal.pid ?? "",
       since: table.get(terminal.pid)?.since ?? null,
       at: same ? rec.at ?? Date.now() : Date.now(),
+      foreground: foregroundStamp(terminal.foreground?.pid, table.get(target)?.since),
       ended: null,
       failed: null,
       // The same session starting again (a resume, a compaction) keeps its
       // "resumed" mark; a new one starts without.
       resumed: same ? rec.resumed : null,
     }, terminal.labels));
+    try { releaseOpen(key, session); } catch { /* A failed cleanup must not fail a recording hook. */ }
     // agy has no SessionEnd: a detached waiter settles the record when agy exits.
     if (key === "agy") watchLater(t, terminal.pid, session, owner.agent ?? target);
     return;
@@ -654,9 +673,51 @@ function runningSession(t, agent, fgSince) {
  */
 const foregroundGone = (t, procs) => IS_WIN && Boolean(t.foreground?.pid) && t.foreground.pid !== t.pid && !procs.has(t.foreground.pid);
 
-function describe(t, since, focus, fgSince = null, procs = null) {
-  const rec = loadRecord(t.labels, t.address);
+// Shared by list, capture and restore. PID evidence and hooks recorded during
+// the current process take precedence over a selector passed at startup.
+function currentIdentity(t, agent, rec, since) {
+  const pid = t.foreground?.pid;
+  if (pid && (agent === "claude" || agent === "copilot" || agent === "grok")) {
+    const found = findSession(agent, { pid });
+    if (found) return found;
+  }
+  const remembered = rec?.agent === agent ? rec.session : null;
+  if (remembered) {
+    // SessionStart refreshes the foreground on resume. Older records only
+    // have the time the session was first recorded.
+    if (rec.foreground) {
+      if (rec.foreground === foregroundStamp(pid, since)) return remembered;
+    } else {
+      const started = startMs(since);
+      if (started !== null && rec.at >= started) return remembered;
+    }
+  }
+  const argv = t.foreground?.argv ?? [];
+  const selector = AGENTS[agent]?.resume?.("id", [])?.at(-2);
+  const index = argv.lastIndexOf(selector);
+  const explicit = agent === "codex" ? codexResumeSession(argv)
+    : index >= 0 ? argv[index + 1] : argv.find(arg => arg.startsWith(selector + "="))?.slice(selector.length + 1);
+  const fork = (agent === "claude" || agent === "grok") && argv.includes("--fork-session");
+  const explicitId = agent === "codex" || agent === "claude"
+    ? /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(explicit ?? "")
+    : snapshotId(explicit, agent);
+  if (explicitId && !fork) return explicit;
+  if (fork && sessionIdentity(agent, explicit) === sessionIdentity(agent, remembered)) return null;
+  if (agent === "codex") return runningSession(t, agent, since)?.session ?? null;
+  return null;
+}
+
+function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot = false } = {}) {
+  let rec = loadRecord(t.labels, t.address);
   const live = procs && foregroundGone(t, procs) ? null : liveAgent(t);
+  // Never attribute the previous occupant's labels to a fresh discovery.
+  if (rec && live) {
+    const active = currentIdentity(t, live, rec, fgSince);
+    // The ordinary list can still offer Fork with an unknown config store.
+    // Export requires positive evidence that the record belongs to this process.
+    if (active ? sessionIdentity(live, active) !== sessionIdentity(rec.agent, rec.session)
+      : forSnapshot || live !== rec.agent) rec = null;
+  }
   const entry = {
     address: t.address,
     where: t.labels?.where ?? null,
@@ -711,6 +772,150 @@ async function list(args) {
   if (args.includes("--setup")) out.setup = doctorReport();
   process.stdout.write(JSON.stringify(out) + "\n");
 }
+
+// Git commands here only inspect references and the worktree root. The
+// caller's Git environment may name a different repository or worktree.
+export function snapshotGitExecutable(win = IS_WIN, env = process.env) {
+  if (!win) return ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git", "/bin/git"].find(existsSync);
+  const root = env.ProgramW6432 || env.ProgramFiles;
+  return root && /^[a-z]:[\\/]/i.test(root) ? win32.join(root, "Git", "cmd", "git.exe") : null;
+}
+
+async function snapshotGit(cwd) {
+  const executable = snapshotGitExecutable();
+  if (!executable) return null;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  const git = async (...args) => (await run(executable, ["-C", cwd, ...args], {
+    cwd: dirname(executable), env: { ...env, GIT_OPTIONAL_LOCKS: "0" }, timeout: 2000, windowsHide: true,
+  })).stdout.replace(/\r?\n$/, "");
+  try {
+    const worktree = await git("rev-parse", "--show-toplevel");
+    const branch = await git("symbolic-ref", "--quiet", "--short", "HEAD").catch(() => null);
+    const ref = branch ?? `Detached HEAD (${await git("rev-parse", "--short", "HEAD")})`;
+    if (snapshotFolder(worktree) && /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,256}$/u.test(ref)) return { worktree, ref };
+  } catch { /* Git is optional. */ }
+  return null;
+}
+
+const snapshotStore = (entry) => snapshotSessionOnDisk(entry, agentDirs(), homedir());
+
+export function vetSnapshotFolder(cwd, { canonical = false, ...platform } = {}) {
+  if (!snapshotFolder(cwd, platform.win ?? IS_WIN)) return null;
+  try {
+    const real = realpathSync(cwd);
+    if (!snapshotFolder(real, platform.win ?? IS_WIN) || (canonical && cwd !== real)) return null;
+    const vetted = vetRecord({ cwd: real }, platform).cwd;
+    return vetted === real ? vetted : null;
+  } catch {
+    return null;
+  }
+}
+
+async function captureSnapshot(name) {
+  validateSnapshotName(name);
+  const terminals = await listTerminals({ localOnly: true });
+  const entries = [];
+  const gitByFolder = new Map();
+  const pids = terminals.flatMap(t => [t.pid, t.foreground?.pid]).filter(Boolean);
+  const procs = pids.length ? await processes([...new Set(pids)]) : new Map();
+  if (IS_WIN) {
+    const folders = terminals.map((t) => readRecord(t.labels)?.cwd).filter((cwd) => snapshotFolder(cwd));
+    winOwners([...new Set(folders.map(real).filter((cwd) => snapshotFolder(cwd)))]);
+  }
+  for (const t of terminals) {
+    const terminal = terminalAddress(t.address);
+    if (!terminal) continue;
+    const { rec, unrecorded } = describe(t, procs.get(t.pid)?.since, null, procs.get(t.foreground?.pid)?.since, procs, { forSnapshot: true });
+    if (!rec || unrecorded) continue;
+    const agent = snapshotAgent(rec.agent) ? rec.agent : null;
+    const session = agent && snapshotId(rec.session, agent) ? canonicalSession(agent, rec.session) : null;
+    const cwd = vetSnapshotFolder(rec.cwd);
+    const entry = {
+      agent, session, cwd, flags: agent ? snapshotFlags(agent, rec.flags) : [],
+      terminal, workspace: workspaceLabel(t.labels?.where), git: null, reason: null,
+    };
+    if (!agent || !session) entry.reason = "invalid-session";
+    else if (!cwd) entry.reason = "unsafe-folder";
+    else if (rec.needs.length) entry.reason = "extra-environment";
+    else if (EXTENSION_AGENTS.includes(agent) && rec.flags.some(f => f === "-ne" || f === "--no-extensions")) {
+      entry.reason = "extension-disabled";
+    }
+    else {
+      const present = snapshotStore(entry);
+      if (present === null) entry.reason = "unverified-store";
+      else if (!present) entry.reason = "missing-session";
+    }
+    if (cwd) {
+      if (!gitByFolder.has(cwd)) gitByFolder.set(cwd, await snapshotGit(cwd));
+      entry.git = gitByFolder.get(cwd);
+    }
+    entries.push(entry);
+  }
+  return saveSnapshot(name, entries);
+}
+
+function snapshotEntry(id, index) {
+  const { entries } = readSnapshot(id);
+  if (!/^(0|[1-9]\d*)$/.test(index) || !entries[Number(index)]) throw new Error("Invalid snapshot session.");
+  return entries[Number(index)];
+}
+
+async function prepareSnapshotEntry(id, index, mode) {
+  const entry = snapshotEntry(id, index);
+  entry.session = canonicalSession(entry.agent, entry.session);
+  if (entry.reason && entry.reason !== "missing-session") return { reason: entry.reason };
+  if (EXTENSION_AGENTS.includes(entry.agent) && entry.flags.includes("--no-extensions")) return { reason: "extension-disabled" };
+  const { agent, session } = entry;
+  const { token, pending, preparing } = mode === "--reserve" ? reserveOpen(agent, session) : {};
+  if (preparing) return { reason: "pending" };
+  if (pending) return { reason: "pending", pending };
+  try {
+    const request = await checkSnapshotEntry(entry);
+    if (request.reason && token) releaseOpen(agent, session, token);
+    if (request.reason || !token) return request;
+    const launchBy = readyOpen(agent, session, token);
+    return { ...request, token, agent, session, launchBy };
+  } catch (err) {
+    if (token) releaseOpen(agent, session, token);
+    throw err;
+  }
+}
+
+async function submissionRequest(id, index, token) {
+  const entry = snapshotEntry(id, index);
+  const { agent, session } = entry;
+  if (!canSubmit(agent, session, token)) return { reason: "superseded" };
+  const request = await prepareSnapshotEntry(id, index);
+  if (request.reason) return request;
+  // Hooks, deletion and cancellation can race the inventory query.
+  snapshotEntry(id, index);
+  return canSubmit(agent, session, token) ? request : { reason: "superseded" };
+}
+
+async function checkSnapshotEntry(entry) {
+  const { agent, session, cwd, flags } = entry;
+  const terminals = await listTerminals({ localOnly: true });
+  const pids = terminals.map((t) => t.foreground?.pid).filter(Boolean);
+  const table = pids.length ? await processes([...new Set(pids)]) : new Map();
+  let uncertain = false;
+  for (const t of terminals) {
+    if (!terminalAddress(t.address) || foregroundGone(t, table) || liveAgent(t) !== agent) continue;
+    const since = table.get(t.foreground?.pid)?.since;
+    const rec = readRecord(t.labels);
+    const active = currentIdentity(t, agent, rec, since);
+    // Agent stores can span folders. A newest-file guess is insufficient to
+    // rule out a duplicate, even when the other terminal is elsewhere.
+    if (!active) uncertain = true;
+    if (sessionIdentity(agent, active) === sessionIdentity(agent, session)) return { reason: "already-running" };
+  }
+  if (uncertain) return { reason: "unknown-live" };
+  if (!vetSnapshotFolder(cwd, { canonical: true })) return { reason: "unsafe-folder" };
+  if (!snapshotStore(entry)) return { reason: "missing-session" };
+  if (!hasCli(AGENTS[agent].bin)) return { reason: "missing-agent" };
+  return { argv: AGENTS[agent].resume(session, flags), folder: cwd, place: "tab" };
+}
+
+const json = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 
 async function resume(args) {
   const t = args[0];
@@ -844,6 +1049,7 @@ function adoption(t, procs) {
       shell: t.pid ?? "",
       since: procs.get(t.pid)?.since ?? null,
       at: Date.now(),
+      foreground: foregroundStamp(t.foreground.pid, procs.get(t.foreground.pid)?.since),
       ended: null,
       failed: null,
       resumed: null,
@@ -1742,6 +1948,20 @@ const COMMANDS = {
   failed: { run: failed, quiet: true },
   list: { run: list },
   resume: { run: resume },
+  "snapshot-save": { run: async ([name]) => json(await captureSnapshot(name)) },
+  "snapshot-list": { run: () => json(listSnapshots()) },
+  "snapshot-show": { run: ([id]) => json(readSnapshot(id)) },
+  "snapshot-delete": { run: ([id]) => deleteSnapshot(id) },
+  "snapshot-prepare": { run: async (args) => json(await prepareSnapshotEntry(...args)) },
+  "snapshot-can-submit": { run: async ([id, index, token]) => json(await submissionRequest(id, index, token)) },
+  "snapshot-ack": { run: ([agent, session, token]) => {
+    if (!snapshotAgent(agent) || !snapshotId(session, agent) || !token) throw new Error("Invalid pending request.");
+    json({ status: releaseOpen(agent, session, token, { acknowledge: true }) });
+  } },
+  "snapshot-release": { run: ([agent, session, token]) => {
+    if (!snapshotAgent(agent) || !snapshotId(session, agent) || !token) throw new Error("Invalid pending request.");
+    json({ status: releaseOpen(agent, session, token) });
+  } },
   forget: { run: forget },
   auto: { run: auto },
   restore: { run: restore },
@@ -1754,7 +1974,7 @@ const COMMANDS = {
 async function main() {
   const [name, ...args] = process.argv.slice(2);
   const cmd = COMMANDS[name];
-  if (!cmd) {
+  if (!Object.hasOwn(COMMANDS, name)) {
     process.stderr.write(`usage: revive.mjs ${Object.keys(COMMANDS).join("|")}\n`);
     process.exit(2);
   }

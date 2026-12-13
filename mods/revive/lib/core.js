@@ -9,7 +9,7 @@
 
 export const PREFIX = "revive.";
 // `ended` is no longer written; it stays here so clearing removes it from older records.
-export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "at", "ended", "resumed", "failed", "auto", "restore"];
+export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "foreground", "at", "ended", "resumed", "failed", "auto", "restore"];
 
 /**
  * How an agent's SessionEnd reason is taken: "ignore" (the same process starts
@@ -92,6 +92,31 @@ export function codexPrompt(argv = []) {
   }
   if (words.length !== 1 || CODEX_COMMANDS.has(words[0])) return null;
   return words[0].trim() ? words[0] : null;
+}
+
+/** The explicit session selector of an interactive Codex resume. */
+export function codexResumeSession(argv) {
+  // A terminal may run a single, literal resume through fish -ic or sh -c.
+  // Do not interpret compound commands, substitutions or quoted arguments.
+  if (argv.length === 3 && isShell(argv) && /^-[il]*c$/.test(argv[1])) {
+    return /^\s*codex\s+resume\s+([a-f0-9-]{36})\s*$/i.exec(argv[2])?.[1] ?? null;
+  }
+  let start = argsStart("codex", argv);
+  if (start === 1 && argv.length > 1 && INTERPRETERS.includes(base(argv[0]))) start = 2;
+  const words = [];
+  for (let i = start; i < argv.length; i++) {
+    const word = argv[i];
+    if (word === "--") { words.push(...argv.slice(i + 1)); break; }
+    if (word === "--last") return null;
+    if (!word.startsWith("-")) { words.push(word); continue; }
+    if (word === "-i" || word === "--image" || word.startsWith("--image=") || /^-i./.test(word)) return null;
+    if (CODEX_SWITCHES.has(word) || word === "--all") continue;
+    if (CODEX_VALUE_FLAGS.has(word)) { i++; continue; }
+    if (word.startsWith("--") && CODEX_VALUE_FLAGS.has(word.split("=", 1)[0]) && word.includes("=")) continue;
+    if (!word.startsWith("--") && word.length > 2 && CODEX_VALUE_FLAGS.has(word.slice(0, 2))) continue;
+    return null;
+  }
+  return words[0] === "resume" ? words[1] ?? null : null;
 }
 
 /**
@@ -896,7 +921,11 @@ export function idleWrappedShell(table, fg, terminalPid) {
   return ownShell(table, fg.pid, terminalPid).own;
 }
 
-/** Session ids are UUIDs (Droid's docs show `session-abc123`); anything else is refused rather than quoted. */
+/** Only the UUID selectors of these agents are case insensitive. */
+export const canonicalSession = (agent, id) => (agent === "claude" || agent === "codex") && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
+    ? id.toLowerCase() : id;
+export const sessionIdentity = (agent, id) => `${agent}:${canonicalSession(agent, id)}`;
+
 export const validId = (id) => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id);
 
 export const shortId = (id) => (id ? String(id).slice(0, 8) : "");
@@ -1077,6 +1106,7 @@ export function readRecord(labels) {
     transcript: get("transcript") || null,
     shell: num(get("shell")),
     since: get("since") || null,
+    foreground: get("foreground") || null,
     at: num(get("at")),
     resumed: num(get("resumed")),
     failed: num(get("failed")),

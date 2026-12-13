@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, readlinkSync, existsSync, mkdirSync, chmodSync, symlinkSync, lstatSync, statSync, realpathSync, copyFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readlinkSync, existsSync, mkdirSync, chmodSync, symlinkSync, lstatSync, statSync, realpathSync, copyFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { withHooks, hasHooks, withShellBlock, shellBlock, withCursorHooks, hasCursorHooks, withCopilotHooks, hasCopilotHooks, withAgyHooks, hasAgyHooks, engineWord } from "../mods/revive/revive.mjs";
@@ -374,7 +374,8 @@ for (const key of ["pi", "omp"]) {
       assert.ok(readFileSync(join(home, ".bash_profile"), "utf8").includes("herdr-revive"), "the rest is still installed");
       assert.equal(JSON.parse(run("doctor"))[key], false);
       // Following the diagnostic, after checking ownership, unblocks install.
-      rmSync(link);
+      unlinkSync(link);
+      assert.equal(lstatSync(link, { throwIfNoEntry: false }), undefined);
       assert.match(run("install", "--no-shell", "--no-codex"), /herdr-revive\.ts/);
       assert.equal(realpathSync(link), realpathSync(`mods/revive/${key}/revive.ts`));
       assert.equal(JSON.parse(run("doctor"))[key], true);

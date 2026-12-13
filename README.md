@@ -83,8 +83,37 @@ the Linux agents and zsh/bash, rather than the Windows PowerShell profile.
 - **Pick up the work (omp, opt-in).** Turn on **Continue** for an omp terminal, and its
   session comes back with `omp --restore` instead of `--resume`: omp goes on with the turn
   and the subagents it left unfinished (see [pi and omp](#pi-and-omp)).
-- **Nothing to run.** No background process. Sessions are remembered as labels on their
-  herdr-core terminals, so the record lives exactly as long as the terminal does.
+- **Session snapshots.** Save a named set of remembered sessions and reopen it in new
+  tabs, even after the original terminals are gone.
+- **Nothing to run.** No background process. The live session records are labels on their
+  herdr-core terminals.
+
+## Session snapshots
+
+Open **Revive → Snapshots → Save snapshot**, give it a name, and save. The list shows
+each snapshot's date and session count. Choose **View** to see the saved sessions, folders,
+terminal and workspace labels, and available Git branch and worktree information. Use
+**Delete** to remove a snapshot while keeping the original sessions and terminals.
+
+Choose **Restore** from a local space to request a new tab for each eligible session in
+its saved folder. Revive checks the local agent data and skips sessions that are already
+running, missing, or require a custom environment. Each row reports the outcome. An
+open request means Revive submitted the request and agent startup is still unconfirmed.
+You can retry a rejected open request immediately from any snapshot containing
+that session. A pending request blocks repeats until the agent records its session.
+If startup failed, choose **Restore** to see the pending row, then **Clear pending
+request** before retrying. Clearing a request does not stop a starting agent.
+Restore uses the current Git state of each folder and leaves it untouched.
+
+Snapshots are local and created only when you save them. They include session IDs
+and a limited set of launch options, including exact model identifiers recognized
+for each agent. Native Windows snapshots require a private local state directory.
+Restore depends on the agent's own saved conversation. Conversation history, command
+text, credentials, permission overrides, and the original pane layout are excluded. Revive can verify
+the default local stores for Claude Code, Codex, pi, omp, Droid, Cursor, and Copilot
+CLI. Snapshots accept UUID session IDs and uppercase ULIDs for omp. Unsupported
+IDs and agents appear with a reason for skipping them. If another instance of the
+same agent has no reliable session ID, Revive skips the restore to avoid duplicates.
 
 ## What comes back
 

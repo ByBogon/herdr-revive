@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { codexPrompt, validId } from "./core.js";
+import { codexPrompt, validId, sessionIdentity, canonicalSession } from "./core.js";
 
 /** A folder as Claude Code and Droid name its store: every non-alphanumeric a dash. */
 const dashed = (cwd) => cwd.replace(/[^A-Za-z0-9]/g, "-");
@@ -281,4 +281,97 @@ export function claudeStartFolder({ dirs = agentDirs(), session, cwd = null } = 
     return { why: "its transcript doesn't say which folder it started in" };
   }
   return { cwd: start };
+}
+
+// Exact on-disk evidence for a snapshot launch. This is independent of the
+// terminal, and never returns session contents or a path to launch.
+export function snapshotSessionOnDisk({ agent, session, cwd }, dirs = agentDirs(), home) {
+  session = canonicalSession(agent, session);
+  const file = (path) => {
+    try { const st = statSync(path); return st.isFile() && st.size > 0; }
+    catch { return false; }
+  };
+  switch (agent) {
+    case "claude": {
+      const path = join(dirs.claude, "projects", claudeProject(cwd), `${session}.jsonl`);
+      if (!file(path)) return false;
+      let matches = false;
+      eachHeadEntry(path, (entry) => {
+        if (typeof entry.cwd !== "string" || typeof entry.sessionId !== "string") return false;
+        matches = sessionIdentity(agent, entry.sessionId) === sessionIdentity(agent, session) &&
+          isAbsolute(entry.cwd) && sameFolder(entry.cwd, cwd);
+        return true;
+      });
+      return matches;
+    }
+    case "droid":
+    case "copilot": {
+      const path = agent === "droid" ? join(sessionDir(agent, dirs, cwd), `${session}.jsonl`)
+        : join(dirs.copilot, "session-state", session, "events.jsonl");
+      if (!file(path)) return false;
+      let found = false;
+      eachHeadEntry(path, entry => {
+        if (typeof entry.type !== "string" || !entry.type) return false;
+        const id = entry.sessionId ?? entry.session_id ?? entry.data?.sessionId;
+        const folder = entry.cwd ?? entry.data?.context?.cwd;
+        found = (id == null || id === session) && (folder == null ||
+          (typeof folder === "string" && isAbsolute(folder) && sameFolder(folder, cwd)));
+        return true;
+      });
+      return found;
+    }
+    case "cursor": {
+      const path = join(sessionDir(agent, dirs, cwd), session, "store.db");
+      if (!file(path)) return false;
+      const header = Buffer.alloc(100);
+      let fd;
+      try {
+        fd = openSync(path, "r");
+        if (readSync(fd, header, 0, 100, 0) !== 100 || header.toString("ascii", 0, 16) !== "SQLite format 3\0") return false;
+        const page = header.readUInt16BE(16) === 1 ? 65536 : header.readUInt16BE(16);
+        return page >= 512 && (page & (page - 1)) === 0 && statSync(path).size >= page;
+      } catch { return false; }
+      finally { if (fd !== undefined) closeSync(fd); }
+    }
+    case "codex": {
+      const root = join(dirs.codex, "sessions");
+      for (const year of list(root).filter((s) => /^\d{4}$/.test(s))) {
+        for (const month of list(join(root, year)).filter((s) => /^\d{2}$/.test(s))) {
+          for (const day of list(join(root, year, month)).filter((s) => /^\d{2}$/.test(s))) {
+            const dir = join(root, year, month, day);
+            for (const name of list(dir)) {
+              if (!name.startsWith("rollout-") || !name.toLowerCase().endsWith(`-${session.toLowerCase()}.jsonl`)) continue;
+              if (!file(join(dir, name))) continue;
+              let matches = false;
+              eachHeadEntry(join(dir, name), (entry) => {
+                if (entry.type !== "session_meta") return false;
+                const payload = entry.payload ?? {};
+                matches = canonicalSession(agent, payload.id ?? payload.session_id) === session && sameFolder(payload.cwd, cwd);
+                return true;
+              }, CODEX_HEAD);
+              if (matches) return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+    case "pi":
+    case "omp": {
+      const root = join(home, agent === "pi" ? ".pi" : ".omp", "agent", "sessions");
+      const dir = join(root, `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+      for (const name of list(dir)) {
+        if (!name.endsWith(`_${session}.jsonl`) || !file(join(dir, name))) continue;
+        let matches = false;
+        eachHeadEntry(join(dir, name), (entry) => {
+          matches = entry.type === "session" && entry.id === session && sameFolder(entry.cwd, cwd);
+          return true;
+        }, CODEX_HEAD);
+        if (matches) return true;
+      }
+      return false;
+    }
+    default:
+      return null;
+  }
 }
