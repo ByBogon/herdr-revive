@@ -37,13 +37,22 @@ node ~/.config/herdr-app/mods/revive/revive.mjs adopt --dry-run
 node ~/.config/herdr-app/mods/revive/revive.mjs adopt
 ```
 
+A live Codex session marked **Herdr Core** already supports snapshots, forks
+and the Recovery dashboard. **Remember** saves it on the terminal for later
+recovery. If the terminal already remembers another session, **Remember**
+is disabled. The older record stays in Recovery. While the Core session
+is active, new snapshots include only that session for this terminal.
+Core-identified sessions fork and resume with Codex defaults.
+[How Codex identification works](agents.md#codex).
+
 For other agents, start a new session after installation. See
 [how Revive finds running agents](agents.md#general).
 
 ## Recovery dashboard
 
-Open **Revive → Recovery** to see remembered sessions on local terminals. Choose a
-status to filter the list, **Focus** to inspect a terminal or **R** to refresh.
+Open **Revive → Recovery** to see remembered sessions and live Codex sessions
+identified by Herdr Core. Choose a status to filter the list, **Focus** to
+inspect a terminal or **R** to refresh.
 
 | Status | What you can do |
 | --- | --- |
@@ -51,6 +60,7 @@ status to filter the list, **Focus** to inspect a terminal or **R** to refresh.
 | Failed | Check the reason. **Retry** a failed resume once the terminal is ready. |
 | Missing | Check the saved folder or session file. Restore it and refresh, or **Forget** the record. |
 | Running | **Focus** the terminal where the agent is active. |
+| Saved | **Focus** the terminal to inspect the Core session occupying it. The earlier record is still saved. |
 
 When several sessions in a group qualify, use the numbered action to review the
 list and confirm the batch. Revive sends one resume per conversation in the batch.
@@ -101,8 +111,10 @@ own history, but both agents edit files in the same folder. Check
 **Fork into Worktree** is available for local Codex CLI **0.177.3** sessions
 with a recorded message. [The macOS test](../RECIPE.md#verifying-a-worktree-fork)
 confirmed conversation recall, independent histories and the working directory
-in Herdr Core. Other builds and agents, including Claude Code, remain disabled
-until verified.
+in Herdr Core. If a standalone update changes the CLI on your PATH, Revive
+can still use the verified build when the operating system confirms it is
+running in the source terminal and belongs to the same installation.
+Other builds and agents, including Claude Code, remain disabled until verified.
 
 Press **W** to preview the source branch and commit, destination,
 and separate counts of staged, unstaged, and untracked changes. The proposed

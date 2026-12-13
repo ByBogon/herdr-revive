@@ -12,7 +12,7 @@ import { run, theme, focused, home, props, closeOverlay, notify, shared, setShar
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
 import { updater, VERSION, PROMPT, RELEASES } from "./lib/update.js";
-import { engineRunner, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
+import { engineRunner, nativeSessionNote, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
  * Whether `herdr-app check` is loading the dialog: `init()` runs for real
@@ -93,6 +93,7 @@ const GROUPS = {
   failed: { name: "Failed", color: (t) => t.ansi1, verb: "Retry" },
   missing: { name: "Missing", color: (t) => t.muted, verb: "Forget" },
   running: { name: "Running", color: (t) => t.ansi2 },
+  saved: { name: "Saved", color: (t) => t.muted },
 };
 // Claude Code and pi write a session down only once it has a message; until then a resume finds nothing.
 const NO_MESSAGE = "This session has no message yet, so there is nothing to fork. Send it one first.";
@@ -215,7 +216,8 @@ export default class Revive extends View {
     this.setup = null;
     this.loading = true;
     this.note = null;
-    this.busy = false;
+    this.action = null;
+    this.checking = null;
     this.programs = {};
     this.dashboard = null;
     this.snapshotView = null;
@@ -304,16 +306,39 @@ export default class Revive extends View {
 
   current() { return this.entries.find((e) => e.address === this.focus) ?? null; }
 
-  fork(entry, place) {
-    if (entry?.forkable === false || unforkable(entry?.rec)) return;
+  get busy() { return Boolean(this.action || this.checking); }
+
+  fork(entry, place, cx) {
+    if (this.busy || entry?.forkable === false || unforkable(entry?.rec)) return;
     const argv = command(entry?.rec, "fork");
     if (!argv) return;
-    this.close();
-    run("terminal.open", { argv, folder: entry.rec.cwd ?? undefined, place });
+    const open = () => {
+      this.close();
+      run("terminal.open", { argv, folder: entry.rec.cwd ?? undefined, place });
+    };
+    if (!entry.native) return open();
+    // The daemon can switch conversations while the dialog is open.
+    this.checking = place;
+    this.note = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const { entries } = await snapshotEngine("list", "--focus", entry.address);
+        const fresh = entries.find(e => e.address === entry.address);
+        if (!fresh?.native || !fresh.forkable || fresh.pid !== entry.pid || fresh.rec.session !== entry.rec.session ||
+            fresh.rec.cwd !== entry.rec.cwd || unforkable(fresh.rec)) throw new Error("Session changed. Refresh and try again.");
+        open();
+      } catch (error) {
+        this.note = { level: "error", text: error.message };
+      } finally {
+        this.checking = null;
+        cx.notify();
+      }
+    });
   }
 
   previewWorktree(entry, cx, review = !entry?.worktree?.id) {
-    if (this.worktreeView || !localSpace()) return;
+    if (this.busy || this.worktreeView || !localSpace()) return;
     if (!entry?.worktree) return;
     const { review: saved, ...preview } = entry.worktree;
     if (review && saved) {
@@ -402,12 +427,12 @@ export default class Revive extends View {
 
   resume(entry, cx) {
     if (this.busy || unresumable(entry?.rec)) return;
-    this.busy = true;
+    this.action = "resume";
     this.note = null;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await engine(["resume", entry.address]);
-      this.busy = false;
+      this.action = null;
       if (!r.ok) { this.note = { level: "error", text: r.error }; cx.notify(); return; }
       this.close();
       run("pane.focus", { terminal: entry.address });
@@ -421,12 +446,12 @@ export default class Revive extends View {
    */
   remember(entry, cx) {
     if (this.busy || !entry?.unrecorded || !entry.rememberable) return;
-    this.busy = true;
+    this.action = "remember";
     this.note = null;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await engine(["adopt", entry.address]);
-      this.busy = false;
+      this.action = null;
       if (!r.ok) this.note = { level: "error", text: r.error };
       this.load(cx);
     });
@@ -454,11 +479,11 @@ export default class Revive extends View {
 
   install(cx) {
     if (this.busy) return;
-    this.busy = true;
+    this.action = "install";
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await engine(["install"]);
-      this.busy = false;
+      this.action = null;
       this.note = r.ok ? { level: "info", text: r.out.trim() } : { level: "error", text: r.error };
       if (r.ok) notify({ title: "Revive", body: "Installed. New agent sessions are remembered from now on.", level: "success" });
       this.load(cx, { setup: true });
@@ -507,7 +532,7 @@ export default class Revive extends View {
       cx.notify();
       return;
     }
-    this.snapshotAction(cx, "Couldn't save a snapshot. Check that remembered sessions and local state are available.", async () => {
+    this.snapshotAction(cx, "Couldn't save a snapshot. Check that eligible sessions and local state are available.", async () => {
       this.snapshot = await snapshotEngine("snapshot-save", name);
       this.snapshotResults = [];
       this.snapshotView = "detail";
@@ -591,7 +616,7 @@ export default class Revive extends View {
       .child(action("snapshot-save", busy ? "Saving…" : "Save snapshot", (_e, cx) => this.saveSnapshot(cx)));
     if (this.snapshotView === "list") {
       panel.child(action("snapshot-new", "Save snapshot", (_e, cx) => this.nameSnapshot(cx),
-        busy || !this.entries.some((entry) => entry.rec && !entry.unrecorded)));
+        busy || !this.entries.some((entry) => entry.rec && (!entry.unrecorded || entry.native))));
       if (!this.snapshots.length) panel.child(text(busy ? "Loading…" : "No snapshots saved."));
       for (const item of this.snapshots) {
         panel.child(h_flex().items_center().gap(8).p(8).rounded(8).bg(t.raised)
@@ -714,7 +739,7 @@ export default class Revive extends View {
         view.filter = group;
         cx.notify();
       }, { small: true, kind: group === filter ? "solid" : "outline" });
-      top.child(div().flex_1().text_size(12).text_color(t.muted).child(busy ? `Processed ${results.length} of ${view.total}` : "Local remembered sessions"))
+      top.child(div().flex_1().text_size(12).text_color(t.muted).child(busy ? `Processed ${results.length} of ${view.total}` : "Local sessions"))
         .child(button(t, "recovery-refresh", "Refresh", (_e, cx) => this.loadRecovery(cx), { small: true, hint: "R", disabled: busy || !!view.fetching }));
       filters = h_flex().flex_wrap().gap(6).px(20).py(10).child(select(null, `All ${rows.length}`));
       if (view.error) body.child(hint(t, view.error, t.ansi1));
@@ -757,7 +782,7 @@ export default class Revive extends View {
           .child(div().truncate().font_medium().text_size(12.5).text_color(t.foreground)
             .child(`${AGENTS[rec.agent]?.name ?? "Unknown agent"} · ${shortId(rec.session)} · ${address}`))
           .child(text([where, folder].filter(Boolean).join(" · ") || address)))
-        .when(!confirming, el => el.child(button(t, `focus-${address}`, "Focus", () => {
+        .when(!confirming, el => el.child(button(t, `focus-${row.key}`, "Focus", () => {
           this.close();
           run("pane.focus", { terminal: address });
         }, { small: true, kind: "ghost", disabled: this.dashboard.busy || !localSpace() })))
@@ -791,9 +816,9 @@ export default class Revive extends View {
     if (k === "w") { this.previewWorktree(entry, cx); return; }
     if (!entry?.rec) return;
     if (entry.state === "running" && canFork(entry.rec.agent)) {
-      if (k === "f") this.fork(entry, "right");
-      else if (k === "d") this.fork(entry, "down");
-      else if (k === "t") this.fork(entry, "tab");
+      if (k === "f") this.fork(entry, "right", cx);
+      else if (k === "d") this.fork(entry, "down", cx);
+      else if (k === "t") this.fork(entry, "tab", cx);
     } else if (k === "enter" && NEEDS_YOU.has(entry.state) && !unresumable(entry.rec)) this.resume(entry, cx);
   }
 
@@ -811,7 +836,7 @@ export default class Revive extends View {
         .child(div().truncate().text_size(12).text_color(t.dim).child(this.dashboard ? "Recovery Dashboard" : "Remembered agent sessions")))
       .when(!this.snapshotView && !this.dashboard, (row) => row
         .child(button(t, "recovery-open", "Recovery", (_e, cx) => this.showRecovery(cx), { small: true, disabled: this.busy }))
-        .child(button(t, "snapshot-list", "Snapshots", (_e, cx) => this.showSnapshots(cx), { small: true })))
+        .child(button(t, "snapshot-list", "Snapshots", (_e, cx) => this.showSnapshots(cx), { small: true, disabled: this.busy })))
       .child(button(t, "close", this.snapshotView || this.dashboard ? "Close" : "Esc", () => this.close(),
         { kind: "outline", small: true, disabled: this.snapshotBusy || this.dashboard?.busy }));
   }
@@ -895,7 +920,8 @@ export default class Revive extends View {
     const remembers = Boolean(entry.unrecorded) && entry.rememberable != null;
     const rememberable = remembers && entry.rememberable && entry.forkable !== false;
     const notes = [
-      remembers ? `${NOT_RECORDED}: it can be forked, but won't come back by itself until you remember it.`
+      entry.native ? nativeSessionNote(entry)
+        : remembers ? `${NOT_RECORDED}: it can be forked, but won't come back by itself until you remember it.`
         : entry.unrecorded ? (forks ? `${NOT_RECORDED}: it can be forked, but won't come back by itself.`
           : `${NOT_RECORDED}: it won't come back by itself.`) : null,
       running && !forks ? `${agent?.name ?? rec.agent} can't fork a session.` : null,
@@ -922,15 +948,15 @@ export default class Revive extends View {
         .font_family(MONO).text_size(10.5).text_color(t.foreground).child(byHand)))
       .when(running || NEEDS_YOU.has(state), (el) => el.child(h_flex().gap(8).flex_wrap()
         .when(running && forks, (row) => row
-          .child(button(t, "fork-right", "Fork right", () => this.fork(entry, "right"), { kind: "solid", icon: "fork-right", hint: "F", disabled: empty }))
-          .child(button(t, "fork-down", "Below", () => this.fork(entry, "down"), { icon: "fork-down", hint: "D", disabled: empty }))
-          .child(button(t, "fork-tab", "New tab", () => this.fork(entry, "tab"), { icon: "fork-tab", hint: "T", disabled: empty })))
+          .child(button(t, "fork-right", this.checking === "right" ? "Checking…" : "Fork right", (_e, cx) => this.fork(entry, "right", cx), { kind: "solid", icon: "fork-right", hint: "F", disabled: this.busy || empty }))
+          .child(button(t, "fork-down", this.checking === "down" ? "Checking…" : "Below", (_e, cx) => this.fork(entry, "down", cx), { icon: "fork-down", hint: "D", disabled: this.busy || empty }))
+          .child(button(t, "fork-tab", this.checking === "tab" ? "Checking…" : "New tab", (_e, cx) => this.fork(entry, "tab", cx), { icon: "fork-tab", hint: "T", disabled: this.busy || empty })))
         .when(running && (!entry.worktree?.review || entry.worktree?.id), row => row.child(button(t, "fork-worktree", "Fork into Worktree", (_e, cx) => this.previewWorktree(entry, cx, false),
-          { hint: "W", disabled: !entry.worktree?.id || !localSpace() })))
+          { hint: "W", disabled: this.busy || !entry.worktree?.id || !localSpace() })))
         .when(remembers, (row) => row
-          .child(button(t, "remember-here", this.busy ? "Remembering…" : "Remember", (_e, cx) => this.remember(entry, cx), { disabled: this.busy || !rememberable })))
+          .child(button(t, "remember-here", this.action === "remember" ? "Remembering…" : "Remember", (_e, cx) => this.remember(entry, cx), { disabled: this.busy || !rememberable })))
         .when(NEEDS_YOU.has(state), (row) => row
-          .child(button(t, "resume-here", this.busy ? "Resuming…" : "Resume", (_e, cx) => this.resume(entry, cx), { kind: "solid", hint: "↵", disabled: this.busy || Boolean(stuck) }))
+          .child(button(t, "resume-here", this.action === "resume" ? "Resuming…" : "Resume", (_e, cx) => this.resume(entry, cx), { kind: "solid", hint: "↵", disabled: this.busy || Boolean(stuck) }))
           .when(Boolean(byHand), (r) => r.child(button(t, "copy-command", "Copy command", (_e, cx) => {
             cx.write_to_clipboard(byHand);
             notify({ title: "Copied", body: byHand, level: "success", timeout: 2500 });
@@ -947,7 +973,7 @@ export default class Revive extends View {
   unrecordedCard(t, entry) {
     const agent = AGENTS[entry.live];
     const why = entry.live === "codex"
-      ? "Revive has no record of this session, so it can't be forked or brought back. Codex records it at its first message, and not at all while its shared background server runs it (daemon_auto_start)."
+      ? "Revive couldn't identify this Codex session. Send a first message and refresh. With the shared daemon, Revive needs a matching Herdr Core resume record."
       : entry.live === "copilot"
         ? "Revive has no record of this session, so it can't be brought back. Copilot CLI records it at its first message."
         : entry.live === "agy"
@@ -992,7 +1018,7 @@ export default class Revive extends View {
       .when(!entry.unrecorded, (el) => el.child(h_flex().flex_none().gap(8).items_center()
         .child(div().text_size(11.5).text_color(t.dim).child("Auto"))
         .child(toggle(t, `auto-${i}`, Boolean(rec.auto), (_e, cx) => this.setAuto(entry, !rec.auto, cx)))))
-      .when(Boolean(entry.unrecorded), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child("not remembered")))
+      .when(Boolean(entry.unrecorded), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(entry.native ? "Herdr Core" : "not remembered")))
       .when(Boolean(entry.unrecorded) && Boolean(entry.rememberable), (el) => el
         .child(button(t, `remember-${i}`, "Remember", (_e, cx) => this.remember(entry, cx), { kind: "ghost", small: true, disabled: this.busy })))
       .when(needs, (el) => el.child(button(t, `resume-${i}`, "Resume", (_e, cx) => this.resume(entry, cx), { kind: "solid", small: true, hint: null, disabled: this.busy || Boolean(unresumable(rec)) })));
@@ -1048,7 +1074,7 @@ export default class Revive extends View {
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().text_size(12).font_medium().text_color(t.foreground).child("Setup isn't complete"))
         .child(div().truncate().text_size(11.5).text_color(t.muted).child(missing.join(" · "))))
-      .child(button(t, "install", this.busy ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
+      .child(button(t, "install", this.action === "install" ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
   }
 
   render(_cx) {
@@ -1083,7 +1109,7 @@ export default class Revive extends View {
         .when(!nothing, (el) => el.child(v_flex().px(20).pt(2).pb(14)
           .child(section(t, "FOCUSED TERMINAL"))
           .child(this.focusedCard(t))
-          .when(Boolean(savedWorktree) && localSpace(), el => el.child(button(t, "worktree-review", "Review worktree fork", (_e, cx) => this.previewWorktree(mine, cx, true), { hint: mine?.worktree?.id ? null : "W" })))
+          .when(Boolean(savedWorktree) && localSpace(), el => el.child(button(t, "worktree-review", "Review worktree fork", (_e, cx) => this.previewWorktree(mine, cx, true), { hint: mine?.worktree?.id ? null : "W", disabled: this.busy })))
           .when(needs.length > 0, (b) => b.child(section(t, "NEEDS YOU", needs.length, t.ansi3))
             .child(v_flex().gap(4).children(needs.map((e, i) => this.row(t, e, `n${i}`, continueCol)))))
           .when(rest.length > 0, (b) => b.child(section(t, "OTHER SESSIONS"))

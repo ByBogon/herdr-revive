@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawnSync, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { command } from "../mods/revive/lib/core.js";
 import { claudeProject, sessionDir, agentDirs } from "../mods/revive/lib/sessions.js";
-import { openWorktreeFork, restoreSnapshot } from "../mods/revive/lib/runtime.js";
+import { nativeSessionNote, openWorktreeFork, restoreSnapshot } from "../mods/revive/lib/runtime.js";
 import { snapshotFlags, snapshotFolder } from "../mods/revive/lib/snapshots.js";
 import { vetSnapshotFolder, snapshotGitExecutable } from "../mods/revive/revive.mjs";
 import { POSIX_HARNESS, WINDOWS } from "./helpers/platform.js";
@@ -45,15 +46,271 @@ else process.exit(2);
   writeFileSync(join(root, "ps"), `#!/bin/sh
 echo '${process.pid} 1 Sat Oct 31 18:49:55 2026 claude'
 `, { mode: 0o700 });
-  const cli = (...args) => spawnSync(process.execPath, [engine, ...args], { encoding: "utf8", env });
+  const nodeArgs = [];
+  const cli = (...args) => spawnSync(process.execPath, [...nodeArgs, engine, ...args], { encoding: "utf8", env });
   const run = (...args) => {
     const r = cli(...args);
     assert.equal(r.status, 0, r.stderr);
     return r.stdout && JSON.parse(r.stdout);
   };
 
-  return { root, home, state, inventory, env, git, cli, run };
+  return { root, home, state, inventory, env, git, cli, run, nodeArgs };
 }
+
+function nativeHarness(t) {
+  const harness = snapshotHarness(t);
+  const { root, home, state, env, inventory } = harness;
+  for (const key of ["HC_SESSION", "HC_SOCKET", "REVIVE_HC_SOCKET"]) delete env[key];
+  const cwd = join(root, "repo");
+  mkdirSync(cwd);
+  const session = "019abcde-1234-7890-8123-123456789abc";
+  const store = join(home, ".codex", "sessions", "2026", "01", "01");
+  mkdirSync(store, { recursive: true });
+  const rollout = join(store, `rollout-test-${session}.jsonl`);
+  writeFileSync(rollout, [
+    { type: "session_meta", payload: { id: session, cwd } },
+    { type: "event_msg", payload: { type: "user_message", message: "private prompt" } },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  writeFileSync(join(root, "ps"), `#!/bin/sh
+echo '800 1 Sat Oct 31 18:49:55 2020 zsh'
+echo '801 800 Sat Oct 31 18:49:56 2020 codex'
+`);
+  const live = { address: "t1", state: "live", keep: true, created_ms: Date.parse("Sat Oct 31 18:49:55 2020"),
+    pid: 800, foreground: { pid: 801, argv: ["codex"], cwd }, labels: {} };
+  const publish = () => writeFileSync(inventory, JSON.stringify([live]));
+  publish();
+  const dir = join(state, "herdr-core", "default");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, "terminals.json");
+  const shell = { pid: 800, start: 100 };
+  const record = { owner: { pid: 801, start: 101 }, ancestors: [shell], owner_cwd: cwd, reported_cwd: cwd,
+    gone_since: null, argv: ["/never/execute/codex", "resume", session] };
+  const word = { time: Math.floor(Date.now() / 1000), record };
+  const saved = { ...live, resume: { token: "private token", user: String(process.getuid()), root: shell, words: { 801: word } } };
+  const save = (row = saved) => writeFileSync(file, JSON.stringify({ terminals: { 239: row } }), { mode: 0o600 });
+  save();
+  return { ...harness, session, live, cwd, publish, file, rollout, saved, save };
+}
+
+test("Core identifies a live daemon session for fork, recovery, snapshots and explicit Remember", POSIX_HARNESS, (t) => {
+  const { root, cwd, session, inventory, file, git, run, cli } = nativeHarness(t);
+  git(cwd, "init", "-q", "-b", "main");
+  git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "initial");
+  writeFileSync(join(root, "codex"), "#!/bin/sh\nprintf 'codex-cli 0.177.3\\n'\n");
+  const before = readFileSync(file, "utf8");
+  const [entry] = run("list", "--focus", "t1", "--worktree").entries;
+  assert.equal(entry.native, true);
+  assert.ok(entry.unrecorded && entry.rememberable && entry.forkable);
+  assert.deepEqual(command(entry.rec, "fork"), ["codex", "fork", session]);
+  assert.equal(entry.worktree.branch, "main");
+  const [row] = run("recovery").entries;
+  assert.equal(row.group, "running");
+  assert.equal(row.action, undefined);
+  const snapshot = run("snapshot-save", "Daemon");
+  assert.equal(snapshot.entries[0].session, session);
+  assert.equal(snapshot.entries[0].reason, null);
+  assert.equal(run("snapshot-prepare", snapshot.id, "0").reason, "already-running");
+  assert.doesNotMatch(JSON.stringify([entry, row, snapshot]), /private token|private prompt|never\/execute/);
+  assert.match(cli("adopt", "t1", "--dry-run").stdout, /Would remember 1/);
+  assert.deepEqual(JSON.parse(readFileSync(inventory))[0].labels, {});
+  assert.equal(readFileSync(file, "utf8"), before);
+  const request = run("worktree-create", "t1", JSON.stringify(entry.worktree), "forked");
+  assert.deepEqual(request.argv, [join(root, "codex"), "fork", "--cd", request.folder, "--no-daemon", session]);
+  assert.equal(cli("adopt", "t1").status, 0);
+  writeFileSync(file, "broken");
+  assert.equal(run("list").entries[0].rec.session, session);
+  assert.equal(run("list").entries[0].unrecorded, undefined);
+});
+
+test("Core sessions use Codex defaults on the card, in snapshots and after Remember", POSIX_HARNESS, (t) => {
+  const { session, live, publish, run, cli } = nativeHarness(t);
+  live.foreground.argv.push("--yolo", "-m", "other", "--sandbox", "danger-full-access");
+  publish();
+  const [entry] = run("list", "--focus", "t1").entries;
+  assert.ok(entry.native && entry.forkable);
+  assert.match(nativeSessionNote(entry), /Fork and resume use Codex defaults.*launch flags.*Choose Remember/);
+  assert.deepEqual(entry.rec.flags, []);
+  assert.deepEqual(command(entry.rec, "fork"), ["codex", "fork", session]);
+  assert.deepEqual(command(entry.rec), ["codex", "resume", session]);
+  assert.deepEqual(run("snapshot-save", "Defaults").entries[0].flags, []);
+  assert.equal(cli("adopt", "t1").status, 0);
+  const [remembered] = run("list").entries;
+  assert.equal(remembered.unrecorded, undefined);
+  assert.deepEqual(command(remembered.rec), ["codex", "resume", session]);
+});
+
+function standaloneHarness(t) {
+  const harness = nativeHarness(t);
+  const { cwd, home, env, git, run, nodeArgs } = harness;
+  git(cwd, "init", "-q", "-b", "main");
+  git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "initial");
+  const releases = join(home, ".codex", "packages", "standalone", "releases");
+  const install = version => {
+    const dir = join(releases, version + "-aarch64-apple-darwin", "bin");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "codex"), `#!/bin/sh\necho codex-cli ${version}\n`, { mode: 0o700 });
+    return dir;
+  };
+  const sibling = join(install("0.177.3"), "codex");
+  const current = install("0.177.4");
+  env.PATH = current + delimiter + env.PATH;
+  // Intercept only the engine's OS probes before it imports the builtins.
+  // Production keeps its absolute lsof and /proc paths.
+  nodeArgs.push("--import", new URL("./helpers/standalone-probes.js", import.meta.url).href);
+  const preview = () => run("list", "--focus", "t1", "--worktree").entries[0].worktree;
+  return { ...harness, preview, sibling };
+}
+
+test("a worktree uses the verified standalone sibling only when the OS identifies it for the foreground PID", POSIX_HARNESS, (t) => {
+  const { env, preview, sibling, run } = standaloneHarness(t);
+  env.TEST_EXE = sibling + ".other";
+  assert.match(preview().reason, /verified with Codex 0.177.3/);
+  env.TEST_EXE = sibling;
+  const approved = preview();
+  assert.equal(approved.bin, sibling);
+  const request = run("worktree-create", "t1", JSON.stringify(approved), "forked");
+  assert.equal(request.argv[0], sibling);
+});
+
+test("standalone lookup follows CODEX_HOME without bypassing launch requirements", POSIX_HARNESS, (t) => {
+  const { cwd, home, env, preview, sibling, live, publish, session } = standaloneHarness(t);
+  // A custom store still blocks native launches that need its environment.
+  // An independently recorded hook with no such need can use its sibling.
+  const original = join(home, ".codex");
+  env.CODEX_HOME = join(home, "custom");
+  renameSync(original, env.CODEX_HOME);
+  env.PATH = env.PATH.replace(original, env.CODEX_HOME);
+  env.TEST_EXE = sibling.replace(original, env.CODEX_HOME);
+  assert.match(preview().reason, /launch requirements/);
+  live.labels = { "revive.agent": "codex", "revive.session": session, "revive.cwd": cwd, "revive.at": String(Date.now()) };
+  publish();
+  assert.equal(preview().bin, env.TEST_EXE);
+});
+
+test("Core diagnostics give one redacted reason per rejection only with REVIVE_DEBUG", POSIX_HARNESS, (t) => {
+  const { env, saved, save, file, cli, rollout } = nativeHarness(t);
+  chmodSync(dirname(file), 0o750);
+  delete env.REVIVE_DEBUG;
+  assert.equal(cli("list").stderr, "");
+  env.REVIVE_DEBUG = "1";
+  const rejected = reason => {
+    const result = cli("list");
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.stdout).entries, []);
+    assert.equal(result.stderr, `revive: Core lookup: ${reason}\n`);
+  };
+  rejected("unsafe state directory");
+  chmodSync(dirname(file), 0o700);
+  for (const [change, reason] of [
+    [{ keep: false }, "saved terminal not kept"],
+    [{ pid: 999 }, "foreground pid mismatch"],
+    [{ foreground: { pid: 801, cwd: "private path" } }, "foreground cwd mismatch"],
+  ]) {
+    save({ ...saved, ...change });
+    rejected(reason);
+  }
+  const record = saved.resume.words[801].record;
+  record.argv.push("private flag");
+  save();
+  rejected("invalid resume argv");
+  record.argv.pop();
+  save();
+  writeFileSync(rollout, "private prompt");
+  rejected("missing or mismatched rollout");
+});
+
+test("Core state must be private, current, local and corroborated by the Codex conversation", POSIX_HARNESS, (t) => {
+  const { saved, save, file, live, publish, session, rollout, env, run, cli } = nativeHarness(t);
+  const absent = () => assert.deepEqual(run("list").entries, []);
+  for (const tamper of [
+    row => row.created_ms++, row => row.resume.user = "other", row => row.resume.root.start++,
+    row => row.resume.words[801].time = 1, (_, rec) => rec.owner.pid++,
+    (_, rec) => rec.gone_since = 1, (_, rec) => rec.reported_cwd = dirname(rec.owner_cwd),
+    (_, rec) => rec.argv.push("--yolo"), (_, rec) => rec.argv[1] = "fork", (_, rec) => rec.argv[2] = "--last",
+  ]) {
+    const row = JSON.parse(JSON.stringify(saved));
+    tamper(row, row.resume.words[801].record);
+    save(row);
+    absent();
+  }
+  writeFileSync(file, "{");
+  absent();
+  save();
+  for (const [key, value] of [["HC_TERMINAL_SOCKET", "/different/core.sock"], ["HC_SOCKET", "/other.sock"],
+    ["HC_SESSION", "other"], ["REVIVE_HC_SOCKET", "relative.sock"]]) {
+    env[key] = value;
+    absent();
+    delete env[key];
+  }
+  env.HC_SESSION = "default";
+  env.HC_SOCKET = env.HC_TERMINAL_SOCKET = env.REVIVE_HC_SOCKET = join(dirname(file), "custom.sock");
+  assert.equal(run("list").entries[0].native, true);
+  chmodSync(file, 0o644);
+  absent();
+  chmodSync(file, 0o600);
+  live.labels["revive.forgotten." + session] = "1";
+  publish();
+  absent();
+  live.labels = {};
+  publish();
+  const original = readFileSync(rollout, "utf8");
+  writeFileSync(rollout, original.replace(live.foreground.cwd, dirname(live.foreground.cwd)));
+  absent();
+  writeFileSync(rollout, JSON.stringify({ type: "session_meta", payload: { id: session, cwd: live.foreground.cwd } }));
+  absent();
+  assert.deepEqual(run("recovery").entries, []);
+  const invalid = cli("snapshot-save", "Invalid");
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /There are no eligible sessions to save/);
+});
+
+test("a stale hook record blocks Remember but leaves the active Core session available", POSIX_HARNESS, (t) => {
+  const { live, session, publish, inventory, run, cli } = nativeHarness(t);
+  const older = "019abcde-1234-7890-8123-123456789abd";
+  live.labels = { "revive.agent": "codex", "revive.session": older, "revive.cwd": live.foreground.cwd,
+    "revive.foreground": "799:Sat Oct 31 18:49:55 2020" };
+  publish();
+  const [entry] = run("list", "--focus", "t1").entries;
+  assert.ok(entry.native && entry.unrecorded && entry.forkable);
+  assert.equal(entry.rec.session, session);
+  assert.equal(entry.rememberable, false);
+  assert.match(entry.rememberWhy, /already remembers another session/);
+  assert.doesNotMatch(nativeSessionNote(entry), /Choose Remember/);
+  assert.match(nativeSessionNote(entry), /Snapshots include the active session/);
+  const [running, saved] = run("recovery").entries;
+  assert.equal(running.group, "running");
+  assert.equal(running.rec.session, session);
+  assert.equal(saved.group, "saved");
+  assert.equal(saved.rec.session, older);
+  assert.ok(saved.reason.includes(session));
+  assert.match(saved.reason, /snapshots/);
+  assert.equal(saved.action, undefined);
+  assert.equal(saved.address, running.address);
+  assert.notEqual(saved.key, running.key);
+  assert.deepEqual(run("snapshot-save", "Active").entries.map(e => e.session), [session]);
+  for (const args of [["--dry-run"], []]) {
+    const result = cli("adopt", "t1", ...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /already has a remembered session/);
+    assert.deepEqual(JSON.parse(readFileSync(inventory))[0].labels, live.labels);
+  }
+});
+
+test("a current SessionStart takes priority over a different Core record", POSIX_HARNESS, (t) => {
+  const { live, publish, inventory, run, cli } = nativeHarness(t);
+  const other = "019abcde-1234-7890-8123-123456789abd";
+  live.labels = { "revive.agent": "codex", "revive.session": other, "revive.cwd": live.foreground.cwd, "revive.at": String(Date.now()) };
+  publish();
+  const [entry] = run("list").entries;
+  assert.equal(entry.rec.session, other);
+  assert.equal(entry.native, undefined);
+  assert.equal(entry.rememberable, undefined);
+  for (const args of [["--dry-run"], []]) {
+    assert.match(cli("adopt", "t1", ...args).stderr, /already has a remembered session/);
+    assert.deepEqual(JSON.parse(readFileSync(inventory))[0].labels, live.labels);
+  }
+  assert.deepEqual(run("recovery").entries.map(row => row.rec.session), [other]);
+});
 
 for (const agent of ["pi", "omp"]) {
   test(`a restarted ${agent} session is captured and only blocks its own restore`, POSIX_HARNESS, (t) => {

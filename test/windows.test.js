@@ -181,6 +181,20 @@ test("Windows command lines split the way programs read them", () => {
   assert.deepEqual(splitCommandLine(null), []);
 });
 
+test("without getuid a kept Codex terminal uses only the Windows process table for liveness", () => {
+  // Isolate process.platform and builtin stubs so this runs on every host.
+  const preload = new URL("./helpers/windows-inventory.js", import.meta.url).href;
+  for (const state of ["live", "gone"]) {
+    const output = execFileSync(process.execPath, ["--import", preload, ENGINE, "list", "--focus", "t1"], {
+      encoding: "utf8", env: { ...process.env, TEST_FOREGROUND: state },
+    });
+    const [entry] = JSON.parse(output).entries;
+    assert.equal(entry.live, state === "live" ? "codex" : null);
+    assert.ok(!("native" in entry));
+    assert.equal(entry.rec, null);
+  }
+});
+
 test("Win32_Process rows become the same table as ps's", () => {
   const rows = [
     { p: 10, pp: 4, s: "2026-11-16T10:00:00.0000000Z", c: '"C:\\x\\claude.exe" --model opus' },

@@ -47,6 +47,7 @@ import {
 import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSessionFiles, findSession, savedCodexFork, sessionDir, snapshotSessionOnDisk } from "./lib/sessions.js";
 import { canStartWorktree, inspectWorktree, reconcileWorktree, submitWorktreeOperation } from "./lib/worktree.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
+import { nativeCodexLookup } from "./lib/native.js";
 import { VERSION } from "./lib/update.js";
 import {
   deleteSnapshot, listSnapshots, readSnapshot, saveSnapshot, snapshotAgent, snapshotFlags,
@@ -55,6 +56,7 @@ import {
 } from "./lib/snapshots.js";
 
 const run = promisify(execFile);
+const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
 
 /**
  * Windows: herdr-core starts PowerShell there, there is no `ps`, and folders
@@ -585,7 +587,6 @@ async function check(args) {
   const dialect = args.includes("--dialect") && args[args.indexOf("--dialect") + 1] === "pwsh" ? "pwsh" : "posix";
   const terminal = await getTerminal(t);
   const rec = loadRecord(terminal.labels, terminal.address || t);
-  const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
   // The terminal's own shell is the common case and needs no ps. A shell a
   // wrapper runs as its child is the terminal's too (ownShell).
   const pid = terminal.pid ?? null;
@@ -652,6 +653,23 @@ function forkable(rec, fgPid) {
   return hasTranscript(rec);
 }
 
+// Keep live-only evidence scoped to the current hc/ps inventory. A Symbol
+// prevents a JSON field from supplying a record or leaking it into labels.
+const NATIVE = Symbol("nativeCodex");
+async function inventoryProcesses(terminals, full = false) {
+  const pids = terminals.flatMap(t => [t.pid, t.foreground?.pid]).filter(Boolean);
+  const procs = pids.length ? await processes(full ? null : [...new Set(pids)]) : new Map();
+  const lookup = nativeCodexLookup(vetSnapshotFolder, debug);
+  for (const t of terminals) {
+    if (liveAgent(t) !== "codex" || !t.foreground.pid) continue;
+    const found = lookup(t, procs.get(t.foreground.pid));
+    if (found) t[NATIVE] = {
+      ...found, agent: "codex", shell: t.pid, flags: [], needs: needsOf("codex", t.foreground.argv, process.env),
+    };
+  }
+  return procs;
+}
+
 /** A `ps` start time (`Sat Oct 31 18:49:55 2026`, in LC_ALL=C) in ms, or null. */
 const startMs = (since) => { const ms = Date.parse(since ?? ""); return Number.isFinite(ms) ? ms : null; };
 
@@ -663,6 +681,7 @@ const startMs = (since) => { const ms = Date.parse(since ?? ""); return Number.i
  */
 function runningSession(t, agent, fgSince) {
   if (!t.foreground?.pid) return null;
+  if (t[NATIVE]) return t[NATIVE];
   const dirs = agentDirs();
   const now = t.foreground.cwd ?? t.cwd ?? null;
   const session = findSession(agent, { dirs, pid: t.foreground.pid, cwd: now, startedMs: startMs(fgSince), argv: t.foreground.argv });
@@ -700,6 +719,7 @@ function currentIdentity(t, agent, rec, since) {
       if (started !== null && rec.at >= started) return remembered;
     }
   }
+  if (t[NATIVE]) return t[NATIVE].session;
   const argv = t.foreground?.argv ?? [];
   const selector = AGENTS[agent]?.resume?.("id", [])?.at(-2);
   const index = argv.lastIndexOf(selector);
@@ -740,13 +760,19 @@ function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot =
   if (!rec && live) {
     const found = runningSession(t, live, fgSince);
     if (found) {
-      entry.rec = { agent: live, session: found.session, cwd: found.cwd, flags: carriedFlags(live, t.foreground.argv), shell: t.pid, auto: true };
+      if (t[NATIVE]) entry.native = true;
+      entry.rec = t[NATIVE] ?? { agent: live, session: found.session, cwd: found.cwd, flags: carriedFlags(live, t.foreground.argv), shell: t.pid, auto: true };
       entry.state = "running";
       entry.unrecorded = true;
       // Only a session found for sure can be remembered (`adopt`): false, with
       // why, while Claude Code's start folder can't be told; absent for the others.
-      if (REMEMBERABLE.includes(live)) entry.rememberable = !found.why;
-      if (REMEMBERABLE.includes(live) && found.why) entry.rememberWhy = found.why;
+      if (REMEMBERABLE.includes(live)) {
+        // hc label has no compare-and-set. As in adoption(), preserve even
+        // an older record instead of risking a concurrent SessionStart.
+        const why = readRecord(t.labels) ? "this terminal already remembers another session" : found.why;
+        entry.rememberable = !why;
+        if (why) entry.rememberWhy = why;
+      }
     }
   }
   // An agent running with nothing on record: the dialog still names it, and its folder.
@@ -759,16 +785,15 @@ function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot =
 async function list(args) {
   const focus = args.includes("--focus") ? args[args.indexOf("--focus") + 1] : null;
   const terminals = await listTerminals();
-  const pids = terminals.flatMap((t) => [t.pid, t.foreground?.pid]).filter(Boolean);
-  const procs = pids.length ? await processes([...new Set(pids)]) : new Map();
+  const procs = await inventoryProcesses(terminals);
   primeOwners(terminals);
   const since = (pid) => (pid ? procs.get(pid)?.since ?? null : null);
   const entries = terminals.map((t) => describe(t, since(t.pid), focus, since(t.foreground?.pid), procs)).filter((e) => e.rec || e.address === focus);
   // As adopt decides: a session found in two terminals, or already on record
   // in another, can't be remembered from either.
-  const taken = new Set(entries.filter((e) => e.rec && !e.unrecorded).map((e) => e.rec.session));
+  const taken = new Set(terminals.map(t => readRecord(t.labels)?.session).filter(Boolean));
   const seen = new Map();
-  for (const e of entries) if (e.unrecorded) seen.set(e.rec.session, (seen.get(e.rec.session) ?? 0) + 1);
+  for (const e of entries) if (e.rememberable) seen.set(e.rec.session, (seen.get(e.rec.session) ?? 0) + 1);
   for (const e of entries) {
     if (!e.unrecorded || !e.rememberable) continue;
     const why = taken.has(e.rec.session) ? "its session is already remembered in another terminal"
@@ -849,8 +874,7 @@ async function captureSnapshot(name) {
   const terminals = await listTerminals({ localOnly: true });
   const entries = [];
   const gitByFolder = new Map();
-  const pids = terminals.flatMap(t => [t.pid, t.foreground?.pid]).filter(Boolean);
-  const procs = pids.length ? await processes([...new Set(pids)]) : new Map();
+  const procs = await inventoryProcesses(terminals);
   if (IS_WIN) {
     const folders = terminals.map((t) => readRecord(t.labels)?.cwd).filter((cwd) => snapshotFolder(cwd));
     winOwners([...new Set(folders.map(real).filter((cwd) => snapshotFolder(cwd)))]);
@@ -858,8 +882,8 @@ async function captureSnapshot(name) {
   for (const t of terminals) {
     const terminal = terminalAddress(t.address);
     if (!terminal) continue;
-    const { rec, unrecorded } = describe(t, procs.get(t.pid)?.since, null, procs.get(t.foreground?.pid)?.since, procs, { forSnapshot: true });
-    if (!rec || unrecorded) continue;
+    const { rec, unrecorded, native } = describe(t, procs.get(t.pid)?.since, null, procs.get(t.foreground?.pid)?.since, procs, { forSnapshot: true });
+    if (!rec || (unrecorded && !native)) continue;
     const agent = snapshotAgent(rec.agent) ? rec.agent : null;
     const session = agent && snapshotId(rec.session, agent) ? canonicalSession(agent, rec.session) : null;
     const cwd = vetSnapshotFolder(rec.cwd);
@@ -928,8 +952,7 @@ async function submissionRequest(id, index, token) {
 async function checkSnapshotEntry(entry) {
   const { agent, session, cwd, flags } = entry;
   const terminals = await listTerminals({ localOnly: true });
-  const pids = terminals.map((t) => t.foreground?.pid).filter(Boolean);
-  const table = pids.length ? await processes([...new Set(pids)]) : new Map();
+  const table = await inventoryProcesses(terminals);
   let uncertain = false;
   for (const t of terminals) {
     if (!terminalAddress(t.address) || foregroundGone(t, table) || liveAgent(t) !== agent) continue;
@@ -956,9 +979,35 @@ function worktreeSource(t, rec, procs) {
   return createHash("sha256").update(JSON.stringify([t.address, t.pid, t.foreground.pid, since, rec.session])).digest("hex");
 }
 
+// A standalone update can move the PATH symlink while the terminal still runs
+// the verified release. Only use that sibling if the OS confirms it is live.
+// Never use a binary path supplied by a terminal's OSC resume command.
+async function runningStandalone(bin, pid, version) {
+  try {
+    const releases = join(agentDirs().codex, "packages", "standalone", "releases");
+    const current = realpathSync(bin);
+    const release = dirname(dirname(current));
+    if (dirname(release) !== releases || current !== join(release, "bin", "codex")) return null;
+    const target = release.slice(releases.length + 1).match(/^\d+\.\d+\.\d+(-[a-z0-9_-]+)$/)?.[1];
+    if (!target) return null;
+    const candidate = join(releases, version + target, "bin", "codex");
+    if (candidate === current || realpathSync(candidate) !== candidate) return null;
+    for (let path = candidate; path !== dirname(path) && path !== homedir(); path = dirname(path)) {
+      const st = lstatSync(path);
+      if (st.uid !== process.getuid() || st.mode & 0o022 || st.isSymbolicLink()) return null;
+    }
+    if (process.platform === "linux" && readlinkSync(`/proc/${pid}/exe`) === candidate) return candidate;
+    if (process.platform === "darwin") {
+      const { stdout } = await run("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "txt", "-Fn"], { timeout: 1500 });
+      if (stdout.split("\n").includes("n" + candidate)) return candidate;
+    }
+  } catch { /* No verifiable standalone installation. */ }
+  return null;
+}
+
 async function worktreePreview(t, procs, id) {
   if (!terminalAddress(t.address) || t.state !== "live") throw new Error("The source terminal is no longer active.");
-  procs ??= await processes([t.pid, t.foreground?.pid].filter(Boolean));
+  procs ??= await inventoryProcesses([t]);
   const since = procs.get(t.foreground?.pid)?.since;
   const { rec, state } = describe(t, procs.get(t.pid)?.since, t.address, since, procs, { forSnapshot: true });
   if (!rec || state !== "running" || !since) throw new Error("Revive couldn't verify the active source session.");
@@ -975,8 +1024,11 @@ async function worktreePreview(t, procs, id) {
   if (!cwd) throw new Error("The active folder is missing, inaccessible or writable by others.");
   const git = await inspectWorktree(cwd, id);
   if (!vetSnapshotFolder(dirname(git.reservation))) throw new Error("The worktree's parent directory failed the ownership check.");
-  const bin = whichCli(fork[0]);
+  let bin = whichCli(fork[0]);
   if (!bin || !isAbsolute(bin)) throw new Error("Codex isn't available on the app's PATH.");
+  if (t[NATIVE]?.session === rec.session) {
+    bin = await runningStandalone(bin, t.foreground.pid, capability.version) ?? bin;
+  }
   const version = await run(bin, ["--version"], { timeout: 4000, windowsHide: true }).catch(() => null);
   if (version?.stdout.trim() !== `codex-cli ${capability.version}`) {
     throw new Error(`Worktree fork has been verified with Codex ${capability.version}. Revive couldn't verify that executable here.`);
@@ -1037,7 +1089,7 @@ async function liveWorktreeChild(source, folder) {
   const terminals = await listTerminals({ localOnly: true });
   for (const t of terminals) {
     if (liveAgent(t) !== "codex" || !t.foreground?.pid || vetSnapshotFolder(t.foreground.cwd ?? t.cwd) !== folder) continue;
-    const procs = await processes([t.pid, t.foreground.pid].filter(Boolean));
+    const procs = await inventoryProcesses([t]);
     const since = procs.get(t.foreground.pid)?.since;
     if (!since) continue;
     const { rec, state } = describe(t, procs.get(t.pid)?.since, null, since, procs, { forSnapshot: true });
@@ -1095,7 +1147,10 @@ function recoveryInfo(t, entry, procs, files, running) {
   const { rec, state } = entry;
   const blocked = (reason) => ({ group: "failed", reason });
   const missing = (reason) => ({ group: "missing", reason, action: "forget" });
-  if (state === "running") return { group: "running", reason: "Active in this terminal" };
+  if (state === "running") return { group: "running", reason: entry.native ? "Active in this terminal · Herdr Core" : "Active in this terminal" };
+  if (entry.nativeSession) {
+    return { group: "saved", reason: `Remembered here. Codex ${entry.nativeSession} is active and takes this terminal's place in new snapshots.` };
+  }
   if (entry.live) return blocked(`Terminal busy with another ${AGENTS[entry.live].name} session.`);
   if (!snapshotAgent(rec.agent) || !validId(rec.session)) return blocked("Unknown agent or invalid session ID.");
   if (running.has(sessionIdentity(rec.agent, rec.session))) return blocked("Already running in another terminal.");
@@ -1128,9 +1183,8 @@ async function recovery([action, address, key]) {
     throw new Error("Invalid recovery action.");
   }
   const terminals = await listTerminals({ localOnly: true });
-  const pids = terminals.flatMap(t => [t.pid, t.foreground?.pid]).filter(Boolean);
   const wrapped = terminals.some(t => t.foreground?.pid !== t.pid && promptShell(t.foreground?.argv ?? []));
-  const procs = pids.length ? await processes(wrapped ? null : [...new Set(pids)]) : new Map();
+  const procs = await inventoryProcesses(terminals, wrapped);
   primeOwners(terminals);
   // Recovery lists the saved record even when another conversation occupies
   // its terminal. Track the actual foreground separately for duplicate checks.
@@ -1144,13 +1198,19 @@ async function recovery([action, address, key]) {
     if (live && !active) active = live === rec?.agent ? rec.session : runningSession(t, live, fgSince)?.session;
     const identity = active && sessionIdentity(live, active);
     if (identity) running.add(identity);
-    if (!rec || !terminalAddress(t.address) || (action && t.address !== address)) continue;
+    if (!terminalAddress(t.address) || (action && t.address !== address)) continue;
+    const terminal = { address: t.address, where: t.labels?.where ?? null, title: t.title ?? "", pid: t.pid ?? null, live };
+    const current = rec && identity === sessionIdentity(rec.agent, rec.session);
+    const nativeSession = !current && t[NATIVE] && active === t[NATIVE].session ? active : null;
+    if (nativeSession) {
+      records.push({ t, entry: { ...terminal, rec: t[NATIVE], native: true, state: "running" } });
+    }
+    if (!rec) continue;
     const state = stateOf(rec, {
-      live: identity === sessionIdentity(rec.agent, rec.session),
+      live: current,
       pid: t.pid ?? null, since: procs.get(t.pid)?.since,
     });
-    const entry = { address: t.address, where: t.labels?.where ?? null, title: t.title ?? "", pid: t.pid ?? null, live, rec, state };
-    records.push({ t, entry });
+    records.push({ t, entry: { ...terminal, rec, state, ...(nativeSession && { nativeSession }) } });
   }
   const files = recoveryFiles();
   const rows = [];
@@ -1281,7 +1341,7 @@ async function restore(args) {
 
 /** The agents whose running session Revive can find for sure, and so remember (`adopt`). */
 const REMEMBERABLE = ["claude", "codex", "grok"];
-const CODEX_UNFOUND = "Revive finds a Codex session only when its first message was given on the command line; start it again to record it";
+const CODEX_UNFOUND = "Revive couldn't verify this Codex session through Herdr Core or match its first message on the command line";
 
 /**
  * What adopting a terminal would record: `{ agent, session, fields }`, the
@@ -1315,7 +1375,7 @@ function adoption(t, procs) {
       agent,
       session,
       cwd,
-      flags: JSON.stringify(carriedFlags(agent, argv)),
+      flags: JSON.stringify(t[NATIVE] ? [] : carriedFlags(agent, argv)),
       env: null,
       needs: needs.length ? JSON.stringify(needs) : null,
       // Only pi and omp name a session file.
@@ -1341,8 +1401,7 @@ async function adoptRunning({ only = null, dry = false } = {}) {
   const all = await listTerminals();
   const local = all.filter((t) => !t.address.includes("/"));
   if (only && !local.some((t) => t.address === only)) throw new Error(`${only} is not a live terminal on this computer.`);
-  const pids = local.flatMap((t) => [t.pid, t.foreground?.pid]).filter(Boolean);
-  const procs = pids.length ? await processes([...new Set(pids)]) : new Map();
+  const procs = await inventoryProcesses(local);
   primeOwners(local);
   // Every local terminal is planned, even for `adopt T`: another one finding
   // the same session means neither can be told for sure.

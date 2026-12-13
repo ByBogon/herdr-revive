@@ -8,7 +8,7 @@ dialog. For version-specific behavior, see [Limits](#limits).
 | Agent | Status | Resumes with | Forks with | Recorded by |
 | --- | --- | --- | --- | --- |
 | Claude Code | supported | `claude --resume <id>` | `claude --resume <id> --fork-session` | hooks |
-| Codex | experimental | `codex resume <id>` | `codex fork <id>` | hooks |
+| Codex | experimental | `codex resume <id>` | `codex fork <id>` | hooks or Herdr Core |
 | [pi](https://pi.dev) | experimental, community-maintained (tested with pi 1.4; pi issues: ping @llehouerou) | `pi --session <id>` | `pi --fork <id>` | extension |
 | [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`) | experimental (tested with omp 18.16) | `omp --resume <id>` | `omp --fork <id>` | extension |
 | [Factory Droid](https://docs.factory.com) (`droid`) | experimental | `droid --resume <id>` | `droid --fork <id>` | hooks |
@@ -40,35 +40,30 @@ dialog. For version-specific behavior, see [Limits](#limits).
 
 ### Codex
 
-Its hooks follow the same format as Claude Code's, and Codex behind a wrapper (npm's
-`node …/bin/codex`, a launcher script) is recognized, but Revive can't check whether a
-Codex session can be resumed before trying. Codex 0.163.0 also runs its sessions in a
-shared background daemon, which Revive was not built for:
+Send the first message and refresh Revive with **R**. Codex normally fires
+`SessionStart` at that point. When the shared daemon runs the hook, it may
+lack the terminal identity. You can leave the daemon enabled.
 
-- `SessionEnd` always reports reason `other`, so Revive can't tell a session you ended from
-  one a crash or a restart ended. A session you left with `/quit` stays remembered, shows
-  as *Interrupted*, and comes back at the next restart. To stop that, turn automatic resume
-  off for that terminal in the dialog.
-- `/quit` sends no `SessionEnd`. When the daemon stops (its pane closes), it sends one for
-  every session it held.
-- The daemon, not the terminal's Codex process, runs the hooks, so they can't tell which
-  terminal a session is in, and a session it runs is not recorded. The dialog still shows
-  the running Codex, without Fork. To have Codex sessions recorded, run Codex without the
-  daemon: `daemon_auto_start = false` under `[features]` in `~/.codex/config.toml`. Codex
-  warns that this can turn off features for other apps that share the daemon.
-- Codex fires `SessionStart` at a session's first message, so a session is recorded only
-  from then.
-- A Codex session its hooks didn't record (started before Revive was installed, or with
-  `-c features.hooks=false`, as agents launching Codex in the background do to skip the
-  hook trust prompt) is found only when its first message was given on the command line
-  (`codex [options] "…"`): the one `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (or under
-  `CODEX_HOME`) for its folder, started since its process, whose first message is that
-  prompt. Codex writes nothing that ties a session to its process, so anything less is not
-  found: a command line whose prompt can't be told for sure (a subcommand, `-i`, an option
-  Revive doesn't know), two such sessions with the same message in the same folder, or
-  another session started there at the same time that has no first message yet (found
-  once it has one). It is the session Codex started with: one switched to later (`/new`,
-  `/resume`) is not followed.
+On macOS and Linux, Revive can identify a running session in a kept local
+terminal using Herdr Core's private resume record. Look for **Herdr Core**
+in the dialog. **Fork**, **Recovery** and **Snapshots** work while the
+session is active. When available, choose **Remember** to keep a Revive
+record after it stops. Revive preserves any older record on the terminal.
+[Worktree forks](sessions.md#fork-into-worktree) also require a verified CLI build.
+
+- Core cannot provide the original launch flags. Forks and resumes use
+  Codex defaults for model, sandbox and approvals, even after **Remember**.
+  Revive does not replay options such as `-m`, `--sandbox` or `--yolo`.
+- A current hook record takes priority. Core discovery requires a matching
+  terminal, foreground Codex process, working folder and local conversation
+  with a message. It depends on the private state format in Core 0.1.23.
+- Without either record, Revive can still match a unique prompt passed on
+  the command line to a rollout created in that folder since startup. This
+  fallback cannot follow a later `/new` or `/resume`.
+- Codex 0.163.0 reports `SessionEnd` with reason `other`. The daemon may
+  send it only when it stops. A remembered session can appear as
+  *Interrupted* after `/quit`. Turn off **Auto** for that terminal to
+  prevent Revive from resuming it at the next restart.
 
 ### pi and omp
 
