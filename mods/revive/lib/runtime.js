@@ -55,6 +55,29 @@ export function engineRunner(api) {
   };
 }
 
+export async function openWorktreeFork(request, { local, open, status, wait, report }) {
+  const { argv, folder, target, branch, session, error } = request;
+  const destination = `${branch} · ${target}`;
+  if (error || !local()) return { text: `${error ?? "Switch back to a local space to launch."} · ${destination}` };
+  try {
+    await open({ argv, folder, place: "tab" });
+  } catch {
+    return { text: `Couldn't confirm the Herdr tab request. Inspect Herdr before retrying. · ${destination}` };
+  }
+  report(`Tab requested. Waiting for Codex to record the fork. · ${destination}`);
+  for (let i = 0; i < 15; i++) {
+    await wait(2000);
+    try {
+      if (!local()) break;
+      const result = await status(session, folder);
+      if (result.session && sessionIdentity("codex", result.session) !== sessionIdentity("codex", session)) {
+        return { ok: result.checkoutMatches === true, text: result.text };
+      }
+    } catch { /* Inventory and transcript discovery can lag startup. */ }
+  }
+  return { text: `Codex startup is unverified. Check the new tab and its first message. · ${destination}` };
+}
+
 // The engine holds the per-session ticket across dialogs. Never send its
 // bookkeeping token to terminal.open.
 export async function restoreSnapshot(snapshot, { prepare, release, acknowledge, canSubmit, open, local, onResult }) {

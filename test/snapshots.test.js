@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { claudeProject, sessionDir, agentDirs } from "../mods/revive/lib/sessions.js";
-import { restoreSnapshot } from "../mods/revive/lib/runtime.js";
+import { openWorktreeFork, restoreSnapshot } from "../mods/revive/lib/runtime.js";
 import { snapshotFlags, snapshotFolder } from "../mods/revive/lib/snapshots.js";
 import { vetSnapshotFolder, snapshotGitExecutable } from "../mods/revive/revive.mjs";
 import { POSIX_HARNESS, WINDOWS } from "./helpers/platform.js";
@@ -580,4 +580,135 @@ test("the dialog canonicalizes UUIDs and reports a ticket release failure", asyn
   await restoreSnapshot({ entries }, options);
   await restoreSnapshot({ entries: entries.slice(0, 1) }, { ...options, open: () => { throw new Error(); } });
   assert.deepEqual(outcomes, ["requested", "duplicate", "release-failed"]);
+});
+
+test("worktree fork revalidates the live source and keeps its new identity in snapshots and recovery", POSIX_HARNESS, async (t) => {
+  const { root, home, inventory, git, cli, run } = snapshotHarness(t);
+  const source = join(root, "worktree source");
+  mkdirSync(source);
+  git(source, "init", "-q", "-b", "main");
+  git(source, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "initial");
+  const sourceId = "019abcde-1234-7890-8123-123456789abc";
+  const forkId = "019abcde-1234-7890-8123-123456789abd";
+  const store = join(home, ".codex", "sessions", "2026", "10", "31");
+  mkdirSync(store, { recursive: true });
+  const rollout = (id, cwd, parent = null) => writeFileSync(join(store, `rollout-test-${id}.jsonl`), [
+    { type: "session_meta", payload: { id, cwd, forked_from_id: parent, timestamp: new Date("Sat Oct 31 18:49:55 2026").toISOString() } },
+    { type: "event_msg", payload: { type: "user_message", message: "keep conversation" } },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  const terminal = (address, session, cwd, argv, agent = "codex") => ({
+    state: "live", address, cwd, pid: process.pid,
+    foreground: { pid: process.pid, argv, cwd },
+    labels: { "revive.agent": agent, "revive.session": session, "revive.cwd": cwd, "revive.at": String(Date.now()) },
+  });
+  const original = terminal("t1", sourceId, source, ["codex"]);
+  const inventoryOf = (...rows) => writeFileSync(inventory, JSON.stringify(rows));
+  inventoryOf(original);
+  writeFileSync(join(root, "codex"), "#!/bin/sh\nprintf 'codex-cli 0.177.3\\n'\n", { mode: 0o700 });
+  const preview = () => run("list", "--focus", "t1", "--worktree").entries[0].worktree;
+  assert.match(preview().reason, /No recorded Codex conversation/);
+  inventoryOf(terminal("t1", sourceId, source, ["claude"], "claude"));
+  assert.match(preview().reason, /disabled for Claude Code/);
+  inventoryOf(original);
+  rollout(sourceId, source);
+  if (process.getuid() !== 0) {
+    // Keep the journal writable while denying the sibling reservation.
+    mkdirSync(join(root, "state"), { recursive: true, mode: 0o700 });
+    const denied = preview();
+    chmodSync(root, 0o500);
+    try {
+      const failed = run("worktree-create", "t1", JSON.stringify(denied), "forked");
+      assert.equal(failed.pending.stage, "reservation-failed");
+      assert.match(failed.pending.text, /Couldn't reserve/);
+    } finally {
+      chmodSync(root, 0o700);
+    }
+    assert.equal(existsSync(denied.reservation), false);
+    assert.equal(git(source, "branch", "--list", "forked"), "");
+    const { review: failure, ...retry } = preview();
+    assert.equal(failure.stage, "reservation-failed");
+    assert.ok(retry.id && retry.id !== denied.id);
+    assert.equal(run("worktree-create", "t1", JSON.stringify(denied), "forked").pending.stage, "reservation-failed");
+  }
+  const { review: previous, ...approved } = preview();
+  assert.equal(approved.branch, "main");
+  assert.equal(existsSync(approved.target), false);
+  assert.equal(run("list", "--focus", "t1").entries[0].worktree, undefined);
+  const create = (state) => cli("worktree-create", "t1", JSON.stringify(state), "forked");
+  rollout(forkId, source);
+  inventoryOf(terminal("t1", forkId, source, ["codex"]));
+  assert.match(create(approved).stderr, /source session changed/i);
+  inventoryOf({ ...original, state: "dead" });
+  assert.match(create(approved).stderr, /no longer active/);
+  assert.equal(existsSync(approved.target), false);
+  inventoryOf(original);
+  assert.match(cli("worktree-create", "t1", JSON.stringify(approved), "--force").stderr, /valid Git branch name/);
+  assert.equal(existsSync(approved.target), false);
+  const request = run("worktree-create", "t1", JSON.stringify(approved), "forked");
+  assert.deepEqual(request.argv, [join(root, "codex"), "fork", "--cd", request.folder, "--no-daemon", sourceId]);
+  assert.equal(run("worktree-status", "t1", approved.id).session, undefined);
+  rollout(forkId, request.folder, sourceId);
+  const fork = terminal("t2", forkId, request.folder, request.argv);
+  inventoryOf(original, { ...fork, labels: {} });
+  git(request.folder, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "advance fork");
+  const initial = await openWorktreeFork(request, {
+    local: () => true, open: async () => {}, wait: async () => {}, report: () => {},
+    status: async () => run("worktree-status", "t1", approved.id),
+  });
+  assert.equal(initial.ok, false);
+  assert.match(initial.text, /branch or HEAD differs.*Codex fork verified/);
+  const reopened = preview();
+  assert.equal(reopened.review.stage, "completed");
+  assert.equal(reopened.review.child, forkId);
+  assert.match(reopened.review.text, /branch or HEAD differs.*Codex fork verified/);
+  inventoryOf(original, fork);
+  assert.equal(run("worktree-status", "t1", approved.id).session, forkId);
+  const { review, ...secondPreview } = reopened;
+  const second = run("worktree-create", "t1", JSON.stringify(secondPreview), "second-fork");
+  assert.notEqual(second.target, request.target);
+  assert.equal(second.argv.at(-1), sourceId);
+  const secondChild = "019abcde-1234-7890-8123-123456789abe";
+  // The dialog closed before the first poll and the child has since exited.
+  // Neither the first fork in another folder nor an unrelated parent counts.
+  inventoryOf(original);
+  rollout(secondChild, second.folder, forkId);
+  assert.equal(preview().review.stage, "launch-attempted");
+  rollout(secondChild, second.folder, sourceId);
+  const afterExit = preview();
+  assert.equal(afterExit.review.stage, "completed");
+  assert.equal(afterExit.review.child, secondChild);
+  assert.ok(afterExit.id && afterExit.id !== secondPreview.id);
+  const retry = run("worktree-create", "t1", JSON.stringify(secondPreview), "second-fork");
+  assert.equal(retry.pending.child, secondChild);
+  assert.equal(retry.argv, undefined);
+  const secondStatus = run("worktree-status", "t1", secondPreview.id);
+  assert.equal(secondStatus.session, secondChild);
+  assert.equal(secondStatus.checkoutMatches, true);
+  assert.match(secondStatus.text, /approved checkout is registered.*Codex fork verified/);
+  // Replaying the first request still returns its durable outcome when its
+  // child is gone and a newer request has occupied the source terminal.
+  const replay = run("worktree-create", "t1", JSON.stringify(approved), "forked");
+  assert.equal(replay.pending.preview.id, approved.id);
+  assert.equal(replay.pending.child, forkId);
+  assert.equal(replay.argv, undefined);
+  assert.equal(preview().review.child, secondChild);
+  const { review: completed, ...thirdPreview } = afterExit;
+  const third = run("worktree-create", "t1", JSON.stringify(thirdPreview), "third-fork");
+  assert.notEqual(third.target, second.target);
+  assert.equal(third.argv.at(-1), sourceId);
+  inventoryOf(terminal("t1", forkId, request.folder, ["codex"]));
+  assert.equal(preview().review, undefined);
+  assert.ok(preview().id);
+  inventoryOf(original, fork);
+  const snapshot = run("snapshot-save", "Fork and source");
+  assert.deepEqual(snapshot.entries.map(({ session, cwd }) => [session, cwd]), [[sourceId, source], [forkId, request.folder]]);
+  assert.equal(run("snapshot-prepare", snapshot.id, "1").reason, "already-running");
+  const recovery = run("recovery");
+  assert.deepEqual(recovery.entries.map(row => [row.rec.session, row.address, row.group]), [
+    [sourceId, "t1", "running"], [forkId, "t2", "running"],
+  ]);
+  inventoryOf(original);
+  const restored = run("snapshot-prepare", snapshot.id, "1");
+  assert.equal(restored.folder, request.folder);
+  assert.equal(restored.argv.at(-1), forkId);
 });

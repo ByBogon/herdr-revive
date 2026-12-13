@@ -9,7 +9,7 @@
 // revive.mjs, and optionally a finder below.
 
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { codexPrompt, validId, sessionIdentity, canonicalSession } from "./core.js";
 
@@ -130,14 +130,26 @@ const FINDERS = {
    */
   codex: ({ dirs, cwd, startedMs, argv }) => {
     if (!cwd || !Number.isFinite(startedMs)) return null;
+    // Revive's explicit cross-directory launch uses its own unique target
+    // folder. Match the rollout's parent, never the selector as the live ID.
+    const cd = argv?.lastIndexOf("--cd") ?? -1;
+    const parent = canonicalSession("codex", argv?.at(-1));
+    const worktreeFork = cd >= 2 && (argv[1] === "fork" || argv[2] === "fork") &&
+      argv.includes("--no-daemon") && sameFolder(argv[cd + 1], cwd) &&
+      /[\\/]revive-[0-9a-f-]{36}[\\/]worktree(?:[\\/]|$)/.test(cwd) && validId(parent);
     const prompt = codexPrompt(argv)?.trim();
-    if (!prompt) return null;
+    if (!prompt && !worktreeFork) return null;
     const found = new Set();
     for (const file of codexRollouts(dirs.codex, startedMs)) {
       const head = codexHead(file);
       if (head.id === null) return null;
       if (!validId(head.id) || !sameFolder(head.cwd, cwd)) continue;
       if (!(head.at >= startedMs - 1000 && head.at <= startedMs + CODEX_START)) continue;
+      if (worktreeFork) {
+        if (canonicalSession("codex", head.id) !== parent &&
+            canonicalSession("codex", head.forkedFrom) === parent) found.add(head.id);
+        continue;
+      }
       if (head.message === null) return null;
       if (head.message.trim() === prompt) found.add(head.id);
     }
@@ -233,15 +245,16 @@ function codexUserText(entry) {
 }
 
 /** A rollout's session, folder and start, and its first message: `{ id, cwd, at, message }`. */
-function codexHead(path) {
-  const head = { id: null, cwd: null, at: null, message: null };
+function codexHead(path, metadataOnly = false) {
+  const head = { id: null, cwd: null, at: null, message: null, forkedFrom: null };
   eachHeadEntry(path, (entry) => {
     if (entry.type === "session_meta" && head.id === null) {
       const p = entry.payload ?? {};
       head.id = p.id ?? p.session_id ?? null;
       head.cwd = typeof p.cwd === "string" ? p.cwd : null;
+      head.forkedFrom = p.forked_from_id ?? null;
       head.at = Date.parse(p.timestamp ?? entry.timestamp ?? "");
-      return false;
+      return metadataOnly;
     }
     head.message = codexUserText(entry);
     return head.message !== null;
@@ -297,6 +310,40 @@ export function* codexSessionFiles(root, readDir = list) {
       }
     }
   }
+}
+
+// A filename alone does not establish that Codex can replay the conversation.
+export function codexConversation(session, { dirs = agentDirs(), requireMessage = true } = {}) {
+  const id = canonicalSession("codex", session);
+  if (!id) return null;
+  for (const { day, name } of codexSessionFiles(join(dirs.codex, "sessions"))) {
+    if (!name.toLowerCase().endsWith(`-${id}.jsonl`)) continue;
+    const head = codexHead(join(day, name));
+    if (canonicalSession("codex", head.id) === id && (!requireMessage || head.message?.trim())) return head;
+  }
+  return null;
+}
+
+// A worktree has a unique destination. If the child exited before the first
+// poll, its saved session_meta can still identify it without reading messages.
+export function savedCodexFork(source, folder, launchedAt, dirs = agentDirs()) {
+  const parent = canonicalSession("codex", source);
+  let child = null;
+  for (const { day, name } of codexSessionFiles(join(dirs.codex, "sessions"))) {
+    const id = /-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/i.exec(name)?.[1]?.toLowerCase();
+    if (!id || id === parent) continue;
+    const path = join(day, name);
+    let stat;
+    try { stat = lstatSync(path); } catch { continue; }
+    if (!stat.isFile() || (Number.isFinite(launchedAt) && stat.mtimeMs < launchedAt - 1000)) continue;
+    const head = codexHead(path, true);
+    if (!validId(head.id) || canonicalSession("codex", head.id) !== id ||
+        !validId(head.forkedFrom) || canonicalSession("codex", head.forkedFrom) !== parent ||
+        !head.cwd || !isAbsolute(head.cwd) || !sameFolder(head.cwd, folder)) continue;
+    if (child && child !== id) return null;
+    child = id;
+  }
+  return child;
 }
 
 // Exact on-disk evidence for a snapshot launch. This is independent of the

@@ -72,6 +72,8 @@ the Linux agents and zsh/bash, rather than the Windows PowerShell profile.
 - **Fork.** Open the conversation of the focused agent as a new session beside it (right,
   below or in a new tab), with the same flags. Both work in the same folder: a fork copies
   the conversation, not the files.
+- **Fork into Worktree.** Open a Codex conversation in a new Git branch, worktree,
+  and Herdr tab. See [Fork into Worktree](#fork-into-worktree).
 - **Resume by hand.** An agent that died under a shell that survived it (a crash, a `kill`)
   is listed as *Interrupted*, with a **Resume** button. One whose resume failed is listed
   as *Resume failed*, with a retry.
@@ -251,6 +253,7 @@ Then merge [`keys.json`](keys.json) into `~/.config/herdr-app/keys.json`:
 | --- | --- |
 | `cmd-shift-r` → `mod.open:revive` | Open the dialog for the focused terminal |
 | `F` / `D` / `T` in the dialog | Fork the focused agent right / below / to a new tab |
+| `W` in the dialog | Preview a fork into a Git worktree |
 | `↵` in the dialog | Resume the focused terminal's session |
 | `R` | Refresh |
 | Esc | Close |
@@ -258,6 +261,31 @@ Then merge [`keys.json`](keys.json) into `~/.config/herdr-app/keys.json`:
 On Windows and Linux there is no `cmd` key. To open the dialog from the keyboard there, add
 `"ctrl-shift-r": "mod.open:revive"` under `"global"` yourself. It isn't in `keys.json`
 because a global binding takes the key from every program running in a terminal.
+
+### Fork into Worktree
+
+**Fork into Worktree** is available for local Codex CLI **0.177.3** sessions
+with a recorded message. [The macOS test](RECIPE.md#verifying-a-worktree-fork)
+confirmed conversation recall, independent histories and the working directory
+in Herdr Core. Other builds and agents, including Claude Code, remain disabled
+until verified.
+
+Press **W** to preview the source branch and commit, destination,
+and separate counts of staged, unstaged, and untracked changes. The proposed
+branch name is editable. Git uses the confirmed commit and leaves local changes
+in the source checkout. The new tab uses the matching subfolder if that
+subfolder exists in the commit.
+
+Revive records the approved request before creating the checkout or requesting
+a tab. Reopen Revive on the original terminal and use **Review worktree fork**
+to inspect the saved branch, path and result after an interruption. Revive
+checks the registered checkout and looks for independent Codex session
+metadata after a possible tab request. Both the initial result and the review
+show the Git checkout and agent verification separately. If Revive cannot
+reserve the destination, fix the permissions or path and open a fresh preview.
+After a verified fork, use **Fork into Worktree** again for a new request. Replaying
+a saved request returns its recorded outcome. Revive retains partial
+resources for inspection, including when the tab response was lost.
 
 ### What `install` changes
 
