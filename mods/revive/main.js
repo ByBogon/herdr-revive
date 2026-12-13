@@ -1051,7 +1051,7 @@ export default class Revive extends View {
       .child(button(t, "install", this.busy ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
   }
 
-  render(cx) {
+  render(_cx) {
     const t = theme();
     if (this.worktreeView) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().bg(t.popover).child(this.worktreePanel(t));

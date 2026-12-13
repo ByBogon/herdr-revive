@@ -36,7 +36,9 @@ jobs:
         run: for f in mods/revive/*.js mods/revive/*.mjs mods/revive/lib/*.js; do node --check "$f" || exit 1; done
       - name: Mod manifest and keys are JSON
         run: node -e "for (const f of ['mods/revive/mod.json', 'mods/revive/package.json', 'keys.json']) JSON.parse(require('fs').readFileSync(f, 'utf8'))"
+      - name: Install development dependencies
+        run: npm ci --ignore-scripts
+      - name: Lint
+        run: npm run lint
       - name: Test
-        # npm test's command, with the glob expanded by bash: npm runs scripts with cmd on
-        # Windows, which leaves it as is, and Node 20's --test doesn't expand it either.
-        run: node --test test/*.test.js
+        run: npm test
