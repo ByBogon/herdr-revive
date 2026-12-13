@@ -283,6 +283,22 @@ export function claudeStartFolder({ dirs = agentDirs(), session, cwd = null } = 
   return { cwd: start };
 }
 
+// A resumed session can be much older than the live process. Walk the dated
+// store without a start-time cutoff. Recovery propagates directory errors so
+// a failed read cannot turn into an offer to forget a record.
+export function* codexSessionFiles(root, readDir = list) {
+  const children = (dir, pattern) => readDir(dir).filter(s => pattern.test(s)).map(s => join(dir, s));
+  for (const year of children(root, /^\d{4}$/)) {
+    for (const month of children(year, /^\d{2}$/)) {
+      for (const day of children(month, /^\d{2}$/)) {
+        for (const name of readDir(day)) {
+          if (name.startsWith("rollout-") && name.toLowerCase().endsWith(".jsonl")) yield { day, name };
+        }
+      }
+    }
+  }
+}
+
 // Exact on-disk evidence for a snapshot launch. This is independent of the
 // terminal, and never returns session contents or a path to launch.
 export function snapshotSessionOnDisk({ agent, session, cwd }, dirs = agentDirs(), home) {
@@ -335,24 +351,17 @@ export function snapshotSessionOnDisk({ agent, session, cwd }, dirs = agentDirs(
     }
     case "codex": {
       const root = join(dirs.codex, "sessions");
-      for (const year of list(root).filter((s) => /^\d{4}$/.test(s))) {
-        for (const month of list(join(root, year)).filter((s) => /^\d{2}$/.test(s))) {
-          for (const day of list(join(root, year, month)).filter((s) => /^\d{2}$/.test(s))) {
-            const dir = join(root, year, month, day);
-            for (const name of list(dir)) {
-              if (!name.startsWith("rollout-") || !name.toLowerCase().endsWith(`-${session.toLowerCase()}.jsonl`)) continue;
-              if (!file(join(dir, name))) continue;
-              let matches = false;
-              eachHeadEntry(join(dir, name), (entry) => {
-                if (entry.type !== "session_meta") return false;
-                const payload = entry.payload ?? {};
-                matches = canonicalSession(agent, payload.id ?? payload.session_id) === session && sameFolder(payload.cwd, cwd);
-                return true;
-              }, CODEX_HEAD);
-              if (matches) return true;
-            }
-          }
-        }
+      for (const { day, name } of codexSessionFiles(root)) {
+        if (!name.toLowerCase().endsWith(`-${session.toLowerCase()}.jsonl`)) continue;
+        if (!file(join(day, name))) continue;
+        let matches = false;
+        eachHeadEntry(join(day, name), (entry) => {
+          if (entry.type !== "session_meta") return false;
+          const payload = entry.payload ?? {};
+          matches = canonicalSession(agent, payload.id ?? payload.session_id) === session && sameFolder(payload.cwd, cwd);
+          return true;
+        }, CODEX_HEAD);
+        if (matches) return true;
       }
       return false;
     }

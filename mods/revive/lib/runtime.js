@@ -1,5 +1,31 @@
 import { sessionIdentity } from "./core.js";
 
+// Freeze the scope at confirmation. Permission overrides and omp Continue
+// need individual attention. Never open the same conversation twice in a batch.
+export function recoveryBatch(rows, group) {
+  const seen = new Set();
+  return rows.filter(row => {
+    if (row.group !== group || !row.action || row.warning) return false;
+    if (row.action === "forget") return true;
+    const id = sessionIdentity(row.rec.agent, row.rec.session);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+export async function runRecovery(rows, engine, local, report) {
+  for (const row of rows) {
+    const { action, address, key } = row;
+    let result;
+    try {
+      result = local() ? await engine(["recovery", action, address, key])
+        : { ok: false, error: "Switch to a local space." };
+    } catch { result = { ok: false, error: "Could not run Revive." }; }
+    report(row, result.ok ? (action === "forget" ? "Forgotten" : "Resume sent") : result.error, result.ok);
+  }
+}
+
 // Herdr 0.1.19 runs exec() inside the selected WSL distro, while appHome()
 // still names the Windows folder containing this mod.
 const inWsl = (api) => {

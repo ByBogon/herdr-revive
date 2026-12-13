@@ -623,6 +623,28 @@ own Codex integration among them) rewrite `~/.codex/hooks.json` too. Each hook h
 warns at every start about anything longer.
 
 
+## Recovery dashboard
+
+**Recovery** opens a local inventory with status filters and counts. It polls on
+the same interval as the main dialog. **Esc** cancels a confirmation or returns
+to the main dialog. The list stays fixed during confirmation and execution.
+
+- `recovery` lists remembered records on live local terminals. Sessions discovered
+  without a hook record must first be remembered. A running session takes precedence
+  over older failure labels. Busy terminals, custom environments and unverified
+  folders have an explanation and no retry button.
+- For pi and omp, check the recorded transcript path when available. For Claude
+  Code, Copilot, Droid, Cursor and Codex UUIDs, check the local store layout.
+  Other selectors are resolved by the agent. A failed inventory or directory
+  read must never authorize cleanup.
+- `recovery resume T KEY` and `recovery forget T KEY` take a fingerprint of the
+  displayed terminal and record. Recheck the action and fingerprint before
+  delivery. Resume targets the existing shell and keeps the manual flags.
+  Forget writes the session-specific marker used by `forget`.
+- Group actions operate on the confirmed rows in order and report each failure
+  separately. Skip duplicate resume requests within a batch. Require individual
+  confirmation for omp Continue and flags omitted by automatic resume.
+
 ## Session snapshots
 
 The Revive dialog's **Snapshots** view is available even with an empty terminal list.

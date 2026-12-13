@@ -281,7 +281,7 @@ test("the same session starting again keeps its resumed mark", POSIX_HARNESS, ()
   const { run, calls, set } = setup({ labels: { ...remembered, "revive.resumed": "1700000000000", "revive.at": "5" } });
   run({ ...start, source: "compact" });
   const got = set(calls());
-  assert.equal(got["revive.resumed"], "1700000000000");
+  assert.ok(!Object.hasOwn(got, "revive.resumed"), "don't overwrite a newer mark from the dashboard");
   assert.equal(got["revive.at"], "5");
 });
 
@@ -887,7 +887,7 @@ test("Muse's resume SessionStart keeps the record and its resumed mark", POSIX_H
   run(museFixture("session-start-resume"), noTerminalId());
   const got = set(calls());
   assert.equal(got["revive.session"], MUSE_ID);
-  assert.equal(got["revive.resumed"], "123");
+  assert.ok(!Object.hasOwn(got, "revive.resumed"), "leave the existing mark untouched");
 });
 
 test("only the hook installed for Muse looks for its terminal; any other still needs HC_TERMINAL_ID", POSIX_HARNESS, () => {
