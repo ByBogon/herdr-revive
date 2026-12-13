@@ -130,6 +130,9 @@ latest release* when a newer release is out. To do it:
       only when eligible. An older record disables the button with a reason.
       Explain that forks and resumes use Codex defaults because original
       launch flags are unavailable. Keep flags empty on Remember too.
+      On a live Core fork, show *Checking…* on the chosen direction while
+      rechecking the session. Disable the other launch actions and keep
+      their labels unchanged until the check finishes.
       Without an agent: a dashed `border` card with a terminal icon, *No agent in this
       terminal* and *Start one here and Revive remembers it from its first message.*
       (*Looking…* until the first list). On another machine: the same card, *The focused

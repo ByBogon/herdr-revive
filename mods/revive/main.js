@@ -216,7 +216,8 @@ export default class Revive extends View {
     this.setup = null;
     this.loading = true;
     this.note = null;
-    this.busy = false;
+    this.action = null;
+    this.checking = null;
     this.programs = {};
     this.dashboard = null;
     this.snapshotView = null;
@@ -305,6 +306,8 @@ export default class Revive extends View {
 
   current() { return this.entries.find((e) => e.address === this.focus) ?? null; }
 
+  get busy() { return Boolean(this.action || this.checking); }
+
   fork(entry, place, cx) {
     if (this.busy || entry?.forkable === false || unforkable(entry?.rec)) return;
     const argv = command(entry?.rec, "fork");
@@ -315,7 +318,9 @@ export default class Revive extends View {
     };
     if (!entry.native) return open();
     // The daemon can switch conversations while the dialog is open.
-    this.busy = true;
+    this.checking = place;
+    this.note = null;
+    cx.notify();
     cx.spawn(async (cx) => {
       try {
         const { entries } = await snapshotEngine("list", "--focus", entry.address);
@@ -326,14 +331,14 @@ export default class Revive extends View {
       } catch (error) {
         this.note = { level: "error", text: error.message };
       } finally {
-        this.busy = false;
+        this.checking = null;
         cx.notify();
       }
     });
   }
 
   previewWorktree(entry, cx, review = !entry?.worktree?.id) {
-    if (this.worktreeView || !localSpace()) return;
+    if (this.busy || this.worktreeView || !localSpace()) return;
     if (!entry?.worktree) return;
     const { review: saved, ...preview } = entry.worktree;
     if (review && saved) {
@@ -422,12 +427,12 @@ export default class Revive extends View {
 
   resume(entry, cx) {
     if (this.busy || unresumable(entry?.rec)) return;
-    this.busy = true;
+    this.action = "resume";
     this.note = null;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await engine(["resume", entry.address]);
-      this.busy = false;
+      this.action = null;
       if (!r.ok) { this.note = { level: "error", text: r.error }; cx.notify(); return; }
       this.close();
       run("pane.focus", { terminal: entry.address });
@@ -441,12 +446,12 @@ export default class Revive extends View {
    */
   remember(entry, cx) {
     if (this.busy || !entry?.unrecorded || !entry.rememberable) return;
-    this.busy = true;
+    this.action = "remember";
     this.note = null;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await engine(["adopt", entry.address]);
-      this.busy = false;
+      this.action = null;
       if (!r.ok) this.note = { level: "error", text: r.error };
       this.load(cx);
     });
@@ -474,11 +479,11 @@ export default class Revive extends View {
 
   install(cx) {
     if (this.busy) return;
-    this.busy = true;
+    this.action = "install";
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await engine(["install"]);
-      this.busy = false;
+      this.action = null;
       this.note = r.ok ? { level: "info", text: r.out.trim() } : { level: "error", text: r.error };
       if (r.ok) notify({ title: "Revive", body: "Installed. New agent sessions are remembered from now on.", level: "success" });
       this.load(cx, { setup: true });
@@ -831,7 +836,7 @@ export default class Revive extends View {
         .child(div().truncate().text_size(12).text_color(t.dim).child(this.dashboard ? "Recovery Dashboard" : "Remembered agent sessions")))
       .when(!this.snapshotView && !this.dashboard, (row) => row
         .child(button(t, "recovery-open", "Recovery", (_e, cx) => this.showRecovery(cx), { small: true, disabled: this.busy }))
-        .child(button(t, "snapshot-list", "Snapshots", (_e, cx) => this.showSnapshots(cx), { small: true })))
+        .child(button(t, "snapshot-list", "Snapshots", (_e, cx) => this.showSnapshots(cx), { small: true, disabled: this.busy })))
       .child(button(t, "close", this.snapshotView || this.dashboard ? "Close" : "Esc", () => this.close(),
         { kind: "outline", small: true, disabled: this.snapshotBusy || this.dashboard?.busy }));
   }
@@ -943,15 +948,15 @@ export default class Revive extends View {
         .font_family(MONO).text_size(10.5).text_color(t.foreground).child(byHand)))
       .when(running || NEEDS_YOU.has(state), (el) => el.child(h_flex().gap(8).flex_wrap()
         .when(running && forks, (row) => row
-          .child(button(t, "fork-right", "Fork right", (_e, cx) => this.fork(entry, "right", cx), { kind: "solid", icon: "fork-right", hint: "F", disabled: empty }))
-          .child(button(t, "fork-down", "Below", (_e, cx) => this.fork(entry, "down", cx), { icon: "fork-down", hint: "D", disabled: empty }))
-          .child(button(t, "fork-tab", "New tab", (_e, cx) => this.fork(entry, "tab", cx), { icon: "fork-tab", hint: "T", disabled: empty })))
+          .child(button(t, "fork-right", this.checking === "right" ? "Checking…" : "Fork right", (_e, cx) => this.fork(entry, "right", cx), { kind: "solid", icon: "fork-right", hint: "F", disabled: this.busy || empty }))
+          .child(button(t, "fork-down", this.checking === "down" ? "Checking…" : "Below", (_e, cx) => this.fork(entry, "down", cx), { icon: "fork-down", hint: "D", disabled: this.busy || empty }))
+          .child(button(t, "fork-tab", this.checking === "tab" ? "Checking…" : "New tab", (_e, cx) => this.fork(entry, "tab", cx), { icon: "fork-tab", hint: "T", disabled: this.busy || empty })))
         .when(running && (!entry.worktree?.review || entry.worktree?.id), row => row.child(button(t, "fork-worktree", "Fork into Worktree", (_e, cx) => this.previewWorktree(entry, cx, false),
-          { hint: "W", disabled: !entry.worktree?.id || !localSpace() })))
+          { hint: "W", disabled: this.busy || !entry.worktree?.id || !localSpace() })))
         .when(remembers, (row) => row
-          .child(button(t, "remember-here", this.busy ? "Remembering…" : "Remember", (_e, cx) => this.remember(entry, cx), { disabled: this.busy || !rememberable })))
+          .child(button(t, "remember-here", this.action === "remember" ? "Remembering…" : "Remember", (_e, cx) => this.remember(entry, cx), { disabled: this.busy || !rememberable })))
         .when(NEEDS_YOU.has(state), (row) => row
-          .child(button(t, "resume-here", this.busy ? "Resuming…" : "Resume", (_e, cx) => this.resume(entry, cx), { kind: "solid", hint: "↵", disabled: this.busy || Boolean(stuck) }))
+          .child(button(t, "resume-here", this.action === "resume" ? "Resuming…" : "Resume", (_e, cx) => this.resume(entry, cx), { kind: "solid", hint: "↵", disabled: this.busy || Boolean(stuck) }))
           .when(Boolean(byHand), (r) => r.child(button(t, "copy-command", "Copy command", (_e, cx) => {
             cx.write_to_clipboard(byHand);
             notify({ title: "Copied", body: byHand, level: "success", timeout: 2500 });
@@ -1069,7 +1074,7 @@ export default class Revive extends View {
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().text_size(12).font_medium().text_color(t.foreground).child("Setup isn't complete"))
         .child(div().truncate().text_size(11.5).text_color(t.muted).child(missing.join(" · "))))
-      .child(button(t, "install", this.busy ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
+      .child(button(t, "install", this.action === "install" ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
   }
 
   render(_cx) {
@@ -1104,7 +1109,7 @@ export default class Revive extends View {
         .when(!nothing, (el) => el.child(v_flex().px(20).pt(2).pb(14)
           .child(section(t, "FOCUSED TERMINAL"))
           .child(this.focusedCard(t))
-          .when(Boolean(savedWorktree) && localSpace(), el => el.child(button(t, "worktree-review", "Review worktree fork", (_e, cx) => this.previewWorktree(mine, cx, true), { hint: mine?.worktree?.id ? null : "W" })))
+          .when(Boolean(savedWorktree) && localSpace(), el => el.child(button(t, "worktree-review", "Review worktree fork", (_e, cx) => this.previewWorktree(mine, cx, true), { hint: mine?.worktree?.id ? null : "W", disabled: this.busy })))
           .when(needs.length > 0, (b) => b.child(section(t, "NEEDS YOU", needs.length, t.ansi3))
             .child(v_flex().gap(4).children(needs.map((e, i) => this.row(t, e, `n${i}`, continueCol)))))
           .when(rest.length > 0, (b) => b.child(section(t, "OTHER SESSIONS"))
