@@ -262,3 +262,22 @@ test("W follows worktree availability, explains disabled forks and keeps saved r
   key("w");
   assert.match(labels(get("revive-worktree-review")), /Saved/);
 });
+
+test("incomplete worktree previews never claim Clean or allow creation by click or submit", async () => {
+  const { click, key, host, cx, view, render, get, settle } = mount(Revive, [
+    { ...entry, worktree: { ...preview, changes: null } },
+  ]);
+  key("w");
+  assert.match(labels(render()), /counts unavailable/);
+  assert.doesNotMatch(labels(render()), /Clean/);
+  assert.equal(get("worktree-confirm").pointer, false);
+  click("worktree-confirm");
+  view.worktreeView.branch.submit({}, cx);
+  await settle();
+  assert.deepEqual(host.calls, []);
+  key("escape");
+  await settle({ entries: [{ ...entry, worktree: { review: { text: "Check saved checkout" } } }] });
+  click("worktree-review");
+  assert.match(labels(render()), /Check saved checkout/);
+  assert.ok(get("worktree-back").pointer);
+});

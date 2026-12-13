@@ -244,6 +244,8 @@ function snapshotDate(created) {
 const nameField = (t, state) => div().px(12).py(8).rounded(8).bg(t.background)
   .border_1().border_color(alpha(t.accent, "99")).text_size(13).child(Input.new(state));
 const snapshotCandidate = e => e.rec && (!e.unrecorded || e.native) && !e.address.includes("/");
+const hasChangeCounts = preview => ["staged", "unstaged", "untracked"]
+  .every(key => Number.isInteger(preview?.changes?.[key]));
 const pathLine = (t, path) => h_flex().min_w(0).items_center().gap(7)
   .child(icon("folder", 14, t.muted))
   .child(div().flex_1().min_w(0).truncate().text_ellipsis_middle().font_family(MONO).text_size(11.5)
@@ -407,7 +409,7 @@ export default class Revive extends View {
 
   confirmWorktree(cx) {
     const view = this.worktreeView;
-    if (!view || view.busy || view.done || !localSpace()) return;
+    if (!view || view.busy || view.done || !hasChangeCounts(view.preview) || !localSpace()) return;
     const branch = view.branch.value();
     view.busy = true;
     view.note = "Creating Git branch and worktree…";
@@ -451,7 +453,7 @@ export default class Revive extends View {
 
   worktreePanel(t) {
     const { preview, busy, done, note, branch } = this.worktreeView;
-    const { staged, unstaged, untracked } = preview.changes;
+    const { staged, unstaged, untracked } = preview?.changes ?? {};
     const dirty = staged || unstaged || untracked;
     const count = (n, label, color) => h_flex().items_center().gap(6)
       .child(div().size(6).rounded(3).bg(n ? color : t.dim))
@@ -460,6 +462,14 @@ export default class Revive extends View {
     const title = panelTitle(t, "branch", "Fork into Worktree",
       done ? "Review the checkout and the forked session." : "Continue this conversation in a separate Git checkout.");
     const body = panelBody(`revive-worktree-${done ? "review" : "new"}`);
+    const footer = panelFooter(t)
+      .child(button(t, "worktree-back", done ? "Back" : "Cancel", (_e, cx) => this.backFromWorktree(cx),
+        { kind: "ghost", disabled: busy }));
+    if (!preview) {
+      body.child(hint(t, note || "Worktree preview unavailable.", t.ansi3));
+      return panelLayout(t, title, body, footer);
+    }
+    const known = hasChangeCounts(preview);
     body.child(panelCard(t)
       .child(h_flex().items_center().gap(9)
         .child(icon("branch", 16, t.accent))
@@ -469,7 +479,8 @@ export default class Revive extends View {
         .child(div().font_family(MONO).text_size(12).text_color(t.accent).child(shortId(preview.commit))))
       .child(pathLine(t, preview.root))
       .child(divider(t))
-      .child(h_flex().items_center().gap(18).flex_wrap()
+      .child(!known ? hint(t, "Local change counts unavailable. Go back and refresh.", t.ansi3)
+        : h_flex().items_center().gap(18).flex_wrap()
         .child(count(staged, "staged", t.ansi2))
         .child(count(unstaged, "unstaged", t.ansi3))
         .child(count(untracked, "untracked", t.ansi4))
@@ -482,17 +493,14 @@ export default class Revive extends View {
     body.child(v_flex().flex_none().gap(7)
       .child(caption(t, "DESTINATION"))
       .child(pathLine(t, preview.target))
-      .when(preview.folder !== preview.target, el => el.child(hint(t,
+      .when(!!preview.folder && !!preview.target && preview.folder !== preview.target, el => el.child(hint(t,
         `Opens in ${preview.folder.slice(preview.target.length + 1)}`, t.muted)))
       .when(preview.rootFallback, el => el.child(hint(t,
         "The source subfolder is absent from HEAD. Codex will open at the worktree root.", t.ansi3))));
     if (note) body.child(hint(t, note, busy || done ? t.foreground : t.ansi3));
-    const footer = panelFooter(t)
-      .child(button(t, "worktree-back", done ? "Back" : "Cancel", (_e, cx) => this.backFromWorktree(cx),
-        { kind: "ghost", disabled: busy }))
-      .child(div().flex_1())
+    footer.child(div().flex_1())
       .when(!done, el => el.child(button(t, "worktree-confirm", busy ? "Creating…" : "Create and fork",
-        (_e, cx) => this.confirmWorktree(cx), { kind: "solid", icon: "fork-tab", disabled: busy || !localSpace() })));
+        (_e, cx) => this.confirmWorktree(cx), { kind: "solid", icon: "fork-tab", disabled: busy || !known || !localSpace() })));
     return panelLayout(t, title, body, footer);
   }
 
