@@ -69,18 +69,22 @@ gone, use a saved snapshot to open a new tab.
 
 ## Session snapshots
 
-Open **Revive → Snapshots → Save snapshot**, give it a name, and save. The list shows
-each snapshot's date and session count. Choose **View** to see the saved sessions, folders,
-terminal and workspace labels, and available Git branch and worktree information. Use
-**Delete** to remove a snapshot while keeping the original sessions and terminals.
+Open **Revive → Snapshots → New snapshot**, enter a name, review the current
+sessions and choose **Save snapshot**. The list shows each snapshot's date and
+session count. Choose **View** to see the saved sessions, folders, terminal and
+workspace labels, and available Git branch and worktree information. Select the
+trash icon and confirm **Delete** to remove a snapshot. The original sessions
+and terminals stay intact.
 
-Choose **Restore** from a local space to request a new tab for each eligible session in
+[Snapshot list](../previews/snapshots.png) · [Save a snapshot](../previews/new-snapshot.png) · [Restore results](../previews/snapshot-detail.png) · [Delete confirmation](../previews/delete-snapshot.png)
+
+Choose **Restore snapshot** from a local space to request a new tab for each eligible session in
 its saved folder. Revive checks the local agent data and skips sessions that are already
 running, missing, or require a custom environment. Each row reports the outcome. An
 open request means Revive submitted the request and agent startup is still unconfirmed.
 You can retry a rejected open request immediately from any snapshot containing
 that session. A pending request blocks repeats until the agent records its session.
-If startup failed, choose **Restore** to see the pending row, then **Clear pending
+If startup failed, choose **Restore snapshot** to see the pending row, then **Clear pending
 request** before retrying. Clearing a request does not stop a starting agent.
 Restore uses the current Git state of each folder and leaves it untouched.
 
@@ -111,7 +115,7 @@ can still use the verified build when the operating system confirms it is
 running in the source terminal and belongs to the same installation.
 Other builds and agents, including Claude Code, remain disabled until verified.
 
-Press **W** to preview the source branch and commit, destination,
+Press **W** to [preview the source branch and commit](../previews/fork-into-worktree.png), destination,
 and separate counts of staged, unstaged, and untracked changes. The proposed
 branch name is editable. Git uses the confirmed commit and leaves local changes
 in the source checkout. The new tab uses the matching subfolder if that

@@ -101,26 +101,26 @@ const NO_MESSAGE_UNRECORDED = "This session has no message yet, so there is noth
 
 const engine = engineRunner(herdr);
 const snapshotMessages = {
-  "invalid-session": "Skipped · Unknown agent or invalid session ID",
-  "unsafe-folder": "Skipped · Folder missing, changed, or unsafe",
-  "extra-environment": "Skipped · Requires a custom environment or session folder",
-  "unverified-store": "Skipped · Revive can't verify this agent's local session store",
-  "missing-session": "Skipped · Local session data unavailable",
-  "missing-agent": "Skipped · Agent CLI unavailable",
-  "unknown-live": "Skipped · Cannot identify another running session of this agent",
-  "extension-disabled": "Skipped · The recording extension was disabled",
-  superseded: "Skipped · The open request is no longer current",
-  "already-running": "Skipped · Session already running",
-  duplicate: "Skipped · Duplicate session in this snapshot",
-  pending: "Skipped · An open request is still pending",
-  expired: "Skipped · The dialog was delayed. Restore again to retry.",
-  "ack-failed": "Open requested · Couldn't update the pending request",
-  "release-failed": "Open skipped or rejected · Couldn't clear the request",
-  cleared: "Reservation cleared · Restore checks running sessions again",
-  "remote-space": "Skipped · Switch to a local space to restore",
-  requested: "Open requested · Agent startup is unconfirmed",
-  "open-failed": "Failed · Herdr rejected the terminal request",
-  "check-failed": "Failed · Couldn't verify the snapshot or terminal inventory",
+  "invalid-session": ["Skipped", "Unknown agent or invalid session ID"],
+  "unsafe-folder": ["Skipped", "Folder missing, changed, or unsafe"],
+  "extra-environment": ["Skipped", "Requires a custom environment or session folder"],
+  "unverified-store": ["Skipped", "Revive can't verify this agent's local session store"],
+  "missing-session": ["Skipped", "Local session data unavailable"],
+  "missing-agent": ["Skipped", "Agent CLI unavailable"],
+  "unknown-live": ["Skipped", "Cannot identify another running session of this agent"],
+  "extension-disabled": ["Skipped", "The recording extension was disabled"],
+  superseded: ["Skipped", "The open request is no longer current"],
+  "already-running": ["Running", "Skipped because the session is already running"],
+  duplicate: ["Skipped", "Duplicate session in this snapshot"],
+  pending: ["Skipped", "An open request is still pending"],
+  expired: ["Skipped", "The dialog was delayed. Restore again to retry."],
+  "ack-failed": ["Open requested", "Couldn't update the pending request"],
+  "release-failed": ["Open skipped or rejected", "Couldn't clear the request"],
+  cleared: ["Reservation cleared", "Restore checks running sessions again"],
+  "remote-space": ["Skipped", "Switch to a local space to restore"],
+  requested: ["Open requested", "Agent startup is unconfirmed"],
+  "open-failed": ["Failed", "Herdr rejected the terminal request"],
+  "check-failed": ["Failed", "Couldn't verify the snapshot or terminal inventory"],
 };
 const localSpace = () => {
   const focus = focused();
@@ -207,6 +207,42 @@ function flagChips(t, flags = []) {
 /** A line of dim help text in a card. */
 const hint = (t, text, color = t.dim) => div().text_size(12).line_height(1.45).text_color(color).child(text);
 
+// Shared layout for the two task dialogs. Only their content scrolls.
+const panelTitle = (t, glyph, title, subtitle) => h_flex().flex_none().items_center().gap(12).px(20).py(18)
+  .child(div().size(38).flex_none().rounded(11).bg(alpha(t.accent, "20")).flex().items_center().justify_center()
+    .child(icon(glyph, 20, t.accent)))
+  .child(v_flex().flex_1().min_w(0).gap(3)
+    .child(div().truncate().text_size(16).font_semibold().text_color(t.foreground).tooltip(title).child(title))
+    .child(div().truncate().text_size(12).text_color(t.muted).child(subtitle)));
+
+const panelBody = id => v_flex().id(id).px(20).py(16).gap(12)
+  .max_h(listMaxH(8) ?? 440).overflow_y_scroll();
+const panelFooter = t => h_flex().flex_none().items_center().gap(10).px(20).py(14).bg(t.popover);
+const panelCard = t => v_flex().flex_none().min_w(0).gap(10).p(14).rounded(11).bg(t.raised)
+  .border_1().border_color(t.border);
+const caption = (t, text) => div().text_size(11).font_medium().text_color(t.muted).child(text);
+const badge = (color, text) => div().flex_none().px(8).py(3).rounded(6).text_size(11).font_medium()
+  .text_color(color).bg(alpha(color, "18")).child(text);
+const divider = t => div().h(1).flex_none().bg(t.border);
+const panelLayout = (t, title, body, footer) => v_flex().text_color(t.foreground)
+  .child(title).child(divider(t)).child(body).child(divider(t)).child(footer);
+const sessionCount = n => `${n} session${n === 1 ? "" : "s"}`;
+// Herdr's JS runtime can ignore options passed to toLocaleString.
+function snapshotDate(created) {
+  const d = new Date(created);
+  const month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[d.getMonth()];
+  const time = [d.getHours(), d.getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
+  return `${d.getDate()} ${month} ${d.getFullYear()}  ·  ${time}`;
+}
+
+const nameField = (t, state) => div().px(12).py(8).rounded(8).bg(t.background)
+  .border_1().border_color(alpha(t.accent, "99")).text_size(13).child(Input.new(state));
+const snapshotCandidate = e => e.rec && (!e.unrecorded || e.native) && !e.address.includes("/");
+const pathLine = (t, path) => h_flex().min_w(0).items_center().gap(7)
+  .child(icon("folder", 14, t.muted))
+  .child(div().flex_1().min_w(0).truncate().text_ellipsis_middle().font_family(MONO).text_size(11.5)
+    .text_color(t.muted).tooltip(path).child(tilde(path)));
+
 // ── the dialog ──────────────────────────────────────────────────────────────
 
 export default class Revive extends View {
@@ -219,6 +255,7 @@ export default class Revive extends View {
     this.programs = {};
     this.dashboard = null;
     this.snapshotView = null;
+    this.deleteId = null;
     this.snapshotBusy = false;
     this.snapshotNote = null;
     this.snapshotResults = [];
@@ -402,21 +439,50 @@ export default class Revive extends View {
   }
 
   worktreePanel(t) {
-    const view = this.worktreeView;
-    const { preview, busy, done, note } = view;
-    return v_flex().id("revive-worktree").max_h(listMaxH(0) ?? 450).overflow_y_scroll().p(20).gap(10)
-      .child(div().font_semibold().text_color(t.foreground).child("Fork into Worktree"))
-      .child(hint(t, `Source ${preview.branch === "HEAD" ? "detached HEAD" : preview.branch} · ${shortId(preview.commit)}`))
-      .child(hint(t, `Destination ${preview.target}`))
-      .child(hint(t, `Source changes · ${preview.changes.staged} staged · ${preview.changes.unstaged} unstaged · ${preview.changes.untracked} untracked`))
-      .child(hint(t, "Only committed HEAD will be used."))
-      .when(preview.rootFallback, el => el.child(hint(t, "The source subfolder is absent from HEAD. Codex will open at the new worktree root.")))
-      .when(!done && !busy, el => el.child(hint(t, "New branch name")).child(Input.new(view.branch)))
-      .when(Boolean(note), el => el.child(hint(t, note)))
-      .child(h_flex().gap(8)
-        .child(button(t, "worktree-back", done ? "Back" : "Cancel", (_e, cx) => this.backFromWorktree(cx), { disabled: busy }))
-        .when(!done, el => el.child(button(t, "worktree-confirm", "Create and fork", (_e, cx) => this.confirmWorktree(cx),
-          { kind: "solid", disabled: busy || !localSpace() }))));
+    const { preview, busy, done, note, branch } = this.worktreeView;
+    const { staged, unstaged, untracked } = preview.changes;
+    const dirty = staged || unstaged || untracked;
+    const count = (n, label, color) => h_flex().items_center().gap(6)
+      .child(div().size(6).rounded(3).bg(n ? color : t.dim))
+      .child(div().text_size(12).font_semibold().child(String(n)))
+      .child(div().text_size(12).text_color(t.muted).child(label));
+    const title = panelTitle(t, "branch", "Fork into Worktree",
+      done ? "Review the checkout and the forked session." : "Continue this conversation in a separate Git checkout.");
+    const body = panelBody(`revive-worktree-${done ? "review" : "new"}`);
+    body.child(panelCard(t)
+      .child(h_flex().items_center().gap(9)
+        .child(icon("branch", 16, t.accent))
+        .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(13).font_semibold()
+          .tooltip(preview.branch).child(preview.branch === "HEAD" ? "Detached HEAD" : preview.branch))
+        .child(caption(t, "HEAD"))
+        .child(div().font_family(MONO).text_size(12).text_color(t.accent).child(shortId(preview.commit))))
+      .child(pathLine(t, preview.root))
+      .child(divider(t))
+      .child(h_flex().items_center().gap(18).flex_wrap()
+        .child(count(staged, "staged", t.ansi2))
+        .child(count(unstaged, "unstaged", t.ansi3))
+        .child(count(untracked, "untracked", t.ansi4))
+        .child(div().flex_1())
+        .child(badge(dirty ? t.ansi3 : t.ansi2, dirty ? "Local changes" : "Clean"))));
+    if (dirty) body.child(hint(t, "The fork starts from HEAD. Local changes stay in the source folder.", t.muted));
+    if (!done) body.child(v_flex().flex_none().gap(7)
+      .child(caption(t, "NEW BRANCH"))
+      .child(busy ? hint(t, branch.value(), t.foreground) : nameField(t, branch)));
+    body.child(v_flex().flex_none().gap(7)
+      .child(caption(t, "DESTINATION"))
+      .child(pathLine(t, preview.target))
+      .when(preview.folder !== preview.target, el => el.child(hint(t,
+        `Opens in ${preview.folder.slice(preview.target.length + 1)}`, t.muted)))
+      .when(preview.rootFallback, el => el.child(hint(t,
+        "The source subfolder is absent from HEAD. Codex will open at the worktree root.", t.ansi3))));
+    if (note) body.child(hint(t, note, busy || done ? t.foreground : t.ansi3));
+    const footer = panelFooter(t)
+      .child(button(t, "worktree-back", done ? "Back" : "Cancel", (_e, cx) => this.backFromWorktree(cx),
+        { kind: "ghost", disabled: busy }))
+      .child(div().flex_1())
+      .when(!done, el => el.child(button(t, "worktree-confirm", busy ? "Creating…" : "Create and fork",
+        (_e, cx) => this.confirmWorktree(cx), { kind: "solid", icon: "fork-tab", disabled: busy || !localSpace() })));
+    return panelLayout(t, title, body, footer);
   }
 
   resume(entry, cx) {
@@ -497,6 +563,7 @@ export default class Revive extends View {
   }
 
   showSnapshots(cx) {
+    this.deleteId = null;
     this.snapshotView = "list";
     this.snapshots = [];
     this.snapshotAction(cx, "Couldn't read local snapshots.", async () => {
@@ -506,11 +573,12 @@ export default class Revive extends View {
 
   nameSnapshot(cx) {
     if (this.snapshotBusy) return;
+    this.deleteId = null;
     this.snapshotView = "name";
     this.snapshotNote = null;
     if (!this.snapshotName) {
       this.snapshotName = InputState.new({ placeholder: "Snapshot name" });
-      this.snapshotName.on("submit", (_e, cx) => this.saveSnapshot(cx));
+      this.snapshotName.on("submit", (_e, cx) => { if (this.snapshotView === "name" && this.entries.some(snapshotCandidate)) this.saveSnapshot(cx); });
     }
     this.snapshotName.set_value("");
     cx.notify();
@@ -535,6 +603,7 @@ export default class Revive extends View {
   }
 
   showSnapshot(id, cx) {
+    this.deleteId = null;
     this.snapshotAction(cx, "This snapshot is missing, damaged, or has been edited.", async () => {
       this.snapshot = await snapshotEngine("snapshot-show", id);
       this.snapshotResults = [];
@@ -545,6 +614,7 @@ export default class Revive extends View {
   deleteSnapshot(id, cx) {
     this.snapshotAction(cx, "Couldn't delete the snapshot.", async () => {
       await snapshotEngine("snapshot-delete", id);
+      this.deleteId = null;
       this.snapshotView = "list";
       this.snapshots = [];
       try { this.snapshots = await snapshotEngine("snapshot-list"); }
@@ -587,8 +657,13 @@ export default class Revive extends View {
 
   backFromSnapshot(cx) {
     if (this.snapshotBusy) return;
-    if (this.snapshotView === "detail") { this.showSnapshots(cx); return; }
+    if (this.snapshotView !== "list") {
+      this.handle.focus();
+      this.showSnapshots(cx);
+      return;
+    }
     this.snapshotView = null;
+    this.deleteId = null;
     this.snapshotNote = null;
     this.handle.focus();
     cx.notify();
@@ -596,54 +671,115 @@ export default class Revive extends View {
 
   snapshotPanel(t) {
     const busy = this.snapshotBusy;
-    const panel = v_flex().id("revive-snapshots").max_h(listMaxH(0) ?? 450).overflow_y_scroll()
-      .p(20).gap(12);
-    const heading = (text) => div().font_semibold().text_color(t.foreground).child(text);
-    const text = (value) => div().text_size(12).text_color(t.muted).child(value);
-    const action = (id, label, handler, disabled = busy) => button(t, id, label, handler, { small: true, disabled });
-    panel.child(h_flex().items_center().gap(8)
-      .child(action("snapshot-back", this.snapshotView === "detail" ? "Snapshots" : "Back", (_e, cx) => this.backFromSnapshot(cx)))
-      .child(heading("Session Snapshots")));
-    if (this.snapshotNote) panel.child(text(this.snapshotNote));
-    if (this.snapshotView === "name") return panel
-      .child(Input.new(this.snapshotName))
-      .child(action("snapshot-save", busy ? "Saving…" : "Save snapshot", (_e, cx) => this.saveSnapshot(cx)));
-    if (this.snapshotView === "list") {
-      panel.child(action("snapshot-new", "Save snapshot", (_e, cx) => this.nameSnapshot(cx),
-        busy || !this.entries.some((entry) => entry.rec && (!entry.unrecorded || entry.native))));
-      if (!this.snapshots.length) panel.child(text(busy ? "Loading…" : "No snapshots saved."));
-      for (const item of this.snapshots) {
-        panel.child(h_flex().items_center().gap(8).p(8).rounded(8).bg(t.raised)
-          .child(v_flex().flex_1().min_w(0)
-            .child(heading(item.invalid ? "Damaged snapshot" : item.name))
-            .child(text(item.invalid ? item.id : `${new Date(item.created).toLocaleString()} · ${item.count} sessions`)))
-          .when(!item.invalid, (row) => row.child(action(`snapshot-${item.id}`, "View", (_e, cx) => this.showSnapshot(item.id, cx))))
-          .child(action(`snapshot-delete-${item.id}`, "Delete", (_e, cx) => this.deleteSnapshot(item.id, cx))));
+    const list = this.snapshotView === "list";
+    const naming = this.snapshotView === "name";
+    const body = panelBody("revive-snapshots-" + this.snapshotView);
+    const footer = panelFooter(t)
+      .child(button(t, "snapshot-back", list ? "Back" : "Snapshots", (_e, cx) => this.backFromSnapshot(cx),
+        { kind: "ghost", icon: "back", disabled: busy }))
+      .child(div().flex_1());
+    if (this.snapshotNote) body.child(hint(t, this.snapshotNote, t.ansi3));
+    if (list) {
+      const available = this.entries.some(snapshotCandidate);
+      const title = panelTitle(t, "layers", "Session snapshots", "Save a group of sessions and reopen them later.")
+        .child(button(t, "snapshot-new", "New snapshot", (_e, cx) => this.nameSnapshot(cx),
+          { kind: "solid", icon: "plus", disabled: busy || !available }));
+      if (!this.snapshots.length) {
+        body.child(this.emptyCard(t, busy ? "Loading snapshots…" : "No snapshots yet",
+          busy ? null : "Save a snapshot before switching tasks to keep your place."));
       }
-      return panel;
+      for (const item of this.snapshots) {
+        const { id, name, invalid, count, created } = item;
+        body.child(panelCard(t)
+          .child(h_flex().items_center().gap(12)
+            .child(icon(invalid ? "alert" : "layers", 17, invalid ? t.ansi3 : t.muted))
+            .child(v_flex().flex_1().min_w(0).gap(4)
+              .child(div().truncate().text_size(13.5).font_semibold().tooltip(name ?? id).child(invalid ? "Damaged snapshot" : name))
+              .child(div().truncate().text_size(11.5).text_color(t.muted).child(invalid ? id : snapshotDate(created))))
+            .when(!invalid, row => row
+              .child(badge(t.accent, sessionCount(count)))
+              .child(button(t, "snapshot-" + id, "View", (_e, cx) => this.showSnapshot(id, cx), { small: true, disabled: busy })))
+            .child(this.snapshotTrash(t, id, name)))
+          .when(this.deleteId === id, el => el.child(this.confirmDelete(t, id))));
+      }
+      if (!available && !busy) body.child(hint(t, "Start or remember a local session to save a snapshot.", t.muted));
+      footer.child(hint(t, "Saved on this computer", t.muted));
+      return panelLayout(t, title, body, footer);
+    }
+    if (naming) {
+      const candidates = this.entries.filter(snapshotCandidate);
+      const title = panelTitle(t, "layers", "New snapshot", "Keep these sessions together so you can reopen them later.");
+      body.child(v_flex().flex_none().gap(7).child(caption(t, "SNAPSHOT NAME")).child(nameField(t, this.snapshotName)))
+        .child(caption(t, "CURRENT SESSIONS"));
+      for (const { rec } of candidates) {
+        body.child(h_flex().flex_none().items_center().gap(10)
+          .child(this.agentTile(t, rec.agent, 26))
+          .child(div().font_medium().text_size(12.5).child(AGENTS[rec.agent]?.name ?? "Unknown agent"))
+          .child(div().font_family(MONO).text_size(11).text_color(t.muted).child(shortId(rec.session)))
+          .child(div().flex_1().min_w(0).truncate().text_ellipsis_start().text_right().text_size(12).text_color(t.muted)
+            .child(tilde(rec.cwd) ?? "")));
+      }
+      body.child(hint(t, "Revive checks sessions again when you save. Conversation text stays with each agent.", t.muted));
+      footer.child(button(t, "snapshot-save", busy ? "Saving…" : "Save snapshot", (_e, cx) => this.saveSnapshot(cx),
+        { kind: "solid", icon: "layers", disabled: busy || !candidates.length }));
+      return panelLayout(t, title, body, footer);
     }
     const { id, name, created, entries } = this.snapshot;
-    panel.child(heading(name)).child(text(`${new Date(created).toLocaleString()} · ${entries.length} sessions`))
-      .child(h_flex().gap(8)
-        .child(action("snapshot-restore", busy ? "Restoring…" : "Restore", (_e, cx) => this.restoreSelectedSnapshot(cx), busy || !localSpace()))
-        .child(action("snapshot-delete", "Delete", (_e, cx) => this.deleteSnapshot(id, cx))));
-    if (!localSpace()) panel.child(text("Switch to a local space to restore."));
-    for (const [i, entry] of entries.entries()) {
-      const { agent, session, cwd, terminal, workspace, git, flags, reason } = entry;
-      const context = [terminal, workspace, git?.ref, git?.worktree && `Worktree ${tilde(git.worktree)}`].filter(Boolean);
-      const modelAt = flags.indexOf("--model");
-      const result = this.snapshotResults[i];
-      panel.child(v_flex().gap(3).p(8).rounded(8).bg(t.raised)
-        .child(heading(`${AGENTS[agent]?.name ?? "Unknown agent"}${session ? ` · ${shortId(session)}` : ""}`))
-        .when(Boolean(cwd), (card) => card.child(text(tilde(cwd))))
-        .when(context.length > 0, (card) => card.child(text(context.join(" · "))))
-        .when(modelAt >= 0, (card) => card.child(text(`Model ${flags[modelAt + 1]}`)))
-        .child(text(snapshotMessages[result ?? reason] ?? "Ready to check"))
-        .when(Boolean(result && this.snapshotTokens?.[i]), (card) => card
-          .child(text("Clear only if startup failed. This won't stop a starting agent."))
-          .child(action(`snapshot-clear-${i}`, "Clear pending request", (_e, cx) => this.clearPending(i, cx)))));
-    }
-    return panel;
+    const title = panelTitle(t, "layers", name, `${snapshotDate(created)}  ·  ${sessionCount(entries.length)}`)
+      .child(this.snapshotTrash(t, id, name));
+    if (this.deleteId === id) body.child(this.confirmDelete(t, id));
+    if (!localSpace()) body.child(hint(t, "Switch to a local space to restore.", t.ansi3));
+    for (const [i, entry] of entries.entries()) body.child(this.snapshotSession(t, entry, i));
+    footer.child(button(t, "snapshot-restore", busy ? "Working…" : "Restore snapshot", (_e, cx) => this.restoreSelectedSnapshot(cx),
+      { kind: "solid", icon: "logo", disabled: busy || !!this.deleteId || !localSpace() }));
+    return panelLayout(t, title, body, footer);
+  }
+
+  snapshotTrash(t, id, name) {
+    return h_flex().id("snapshot-delete-" + id).size(28).rounded(7).items_center().justify_center()
+      .tooltip("Delete snapshot").accessibility_label("Delete " + (name ?? id))
+      .when(!this.snapshotBusy, el => el.cursor_pointer().hover(s => s.bg(alpha(t.ansi1, "20"))))
+      .on_click((_e, cx) => {
+        if (this.snapshotBusy) return;
+        this.deleteId = this.deleteId === id ? null : id;
+        cx.notify();
+      })
+      .child(icon("trash", 15, this.deleteId === id ? t.ansi1 : t.muted));
+  }
+
+  confirmDelete(t, id) {
+    return h_flex().flex_none().items_center().gap(8).flex_wrap()
+      .child(div().flex_1().child(hint(t, "Delete this snapshot? Your sessions will stay intact.", t.foreground)))
+      .child(button(t, "keep-" + id, "Cancel", (_e, cx) => { this.deleteId = null; cx.notify(); },
+        { small: true, disabled: this.snapshotBusy }))
+      .child(button({ ...t, accent: t.ansi1, accent_foreground: t.background }, "confirm-" + id, "Delete",
+        (_e, cx) => this.deleteSnapshot(id, cx), { kind: "solid", small: true, disabled: this.snapshotBusy }));
+  }
+
+  snapshotSession(t, entry, index) {
+    const { agent, session, cwd, terminal, workspace, git, flags, reason } = entry;
+    const modelAt = flags.indexOf("--model");
+    const context = [workspace, terminal, git?.ref, modelAt >= 0 && flags[modelAt + 1]].filter(Boolean).join("  ·  ");
+    const result = this.snapshotResults[index];
+    const [label, message] = snapshotMessages[result ?? reason] ?? ["Ready to check"];
+    const pending = result && this.snapshotTokens?.[index];
+    const color = !message ? t.muted : result === "requested" ? t.accent : result === "already-running" ? t.ansi2
+      : result === "open-failed" || result === "check-failed" ? t.ansi1 : t.ansi3;
+    return panelCard(t)
+      .child(h_flex().items_center().gap(10)
+        .child(this.agentTile(t, agent, 32))
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(h_flex().items_center().gap(8)
+            .child(div().text_size(13).font_semibold().child(AGENTS[agent]?.name ?? "Unknown agent"))
+            .child(div().font_family(MONO).text_size(11).text_color(t.muted).child(shortId(session))))
+          .when(!!context, col => col.child(div().truncate().text_size(11.5).text_color(t.muted).tooltip(context).child(context))))
+        .child(badge(color, label)))
+      .when(!!cwd, el => el.child(pathLine(t, cwd)))
+      .when(!!git?.worktree && git.worktree !== cwd, el => el.child(hint(t, "Worktree " + tilde(git.worktree), t.muted)))
+      .when(!!message, el => el.child(hint(t, message, color)))
+      .when(!!pending, el => el.child(hint(t, "Clear only if startup failed. This won't stop a starting agent.", t.muted))
+        .child(button(t, "snapshot-clear-" + index, "Clear pending request", (_e, cx) => this.clearPending(index, cx),
+          { small: true, disabled: this.snapshotBusy })));
   }
 
   showRecovery(cx) {
@@ -800,6 +936,7 @@ export default class Revive extends View {
     if (k === "escape") {
       cx.stop_propagation();
       if (this.dashboard) this.backFromRecovery(cx);
+      else if (this.deleteId && !this.snapshotBusy) { this.deleteId = null; cx.notify(); }
       else if (this.snapshotView) this.backFromSnapshot(cx);
       else this.close();
       return;
@@ -828,11 +965,11 @@ export default class Revive extends View {
           .child(div().px(6).rounded(6).bg(t.raised).border_1().border_color(t.border)
             .font_family(MONO).text_size(10.5).text_color(t.muted).child(VERSION)))
         .child(div().truncate().text_size(12).text_color(t.dim).child(this.dashboard ? "Recovery Dashboard" : "Remembered agent sessions")))
-      .when(!this.snapshotView && !this.dashboard, (row) => row
+      .when(!this.dashboard, (row) => row
         .child(button(t, "recovery-open", "Recovery", (_e, cx) => this.showRecovery(cx), { small: true, disabled: this.busy }))
         .child(button(t, "snapshot-list", "Snapshots", (_e, cx) => this.showSnapshots(cx), { small: true })))
-      .child(button(t, "close", this.snapshotView || this.dashboard ? "Close" : "Esc", () => this.close(),
-        { kind: "outline", small: true, disabled: this.snapshotBusy || this.dashboard?.busy }));
+      .child(button(t, "close", this.dashboard ? "Close" : "Esc", () => this.close(),
+        { kind: "outline", small: true, disabled: this.dashboard?.busy }));
   }
 
   /**
@@ -1078,7 +1215,7 @@ export default class Revive extends View {
     if (this.dashboard) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().bg(t.popover).child(this.header(t)).child(this.recoveryPanel(t));
     if (this.snapshotView) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().bg(t.popover).child(this.header(t)).child(this.snapshotPanel(t));
+      .w_full().bg(t.popover).child(this.snapshotPanel(t));
     const others = this.entries.filter((e) => e.rec && e.address !== this.focus);
     const needs = others.filter((e) => NEEDS_YOU.has(e.state));
     const rest = others.filter((e) => !NEEDS_YOU.has(e.state));
