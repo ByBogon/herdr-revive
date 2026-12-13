@@ -145,3 +145,38 @@ test("detail keeps Delete outside the scroller, supports Cancel and Escape, then
   assert.deepEqual(host.calls.slice(2), [["snapshot-delete", "one"], ["snapshot-list"]]);
   assert.match(labels(get("revive-snapshots-list")), /No snapshots yet/);
 });
+
+test("snapshot header keeps navigation, protects busy actions and lets Escape step back", async () => {
+  const { click, key, settle, get, host, render } = await list();
+  assert.match(labels(render()), /Revive.*1 running.*Recovery.*Snapshots/);
+  click("snapshot-new");
+  assert.ok(get("close").pointer);
+  click("snapshot-list");
+  await settle([item]);
+  click("snapshot-one");
+  for (const id of ["close", "snapshot-list", "recovery-open"]) {
+    assert.equal(get(id).pointer, false);
+    click(id);
+  }
+  await settle(snapshot);
+  assert.ok(get("close").pointer);
+  key("escape");
+  await settle([item]);
+  assert.ok(get("snapshot-one"));
+  key("escape");
+  assert.ok(get("revive-scroll"));
+  assert.ok(!host.closed);
+  click("snapshot-list");
+  await settle([item]);
+  click("recovery-open");
+  await settle({ entries: [{ rec, address: "t1", key: "live", group: "running", reason: "Herdr Core" }] });
+  assert.ok(get("focus-live"));
+  assert.equal(find(render(), "recover-t1"), undefined);
+  key("escape");
+  await settle({ entries: [entry] });
+  assert.ok(get("revive-scroll"));
+  click("snapshot-list");
+  await settle([]);
+  click("close");
+  assert.ok(host.closed);
+});

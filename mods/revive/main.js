@@ -50,6 +50,7 @@ const MAX_SHARE = 0.85;
 // Room kept for the header and the footer; a note takes NOTE_H more, the
 // new-release strip UPDATE_H, the came-back strip CAME_BACK_H.
 const CHROME_H = 150;
+const HEADER_H = 80; // Snapshots keep the Revive header above their own panel title.
 const NOTE_H = 56;
 const UPDATE_H = 150;
 const CAME_BACK_H = 80;
@@ -567,6 +568,8 @@ export default class Revive extends View {
   }
 
   showSnapshots(cx) {
+    if (this.snapshotBusy) return;
+    if (this.snapshotView) this.handle.focus();
     this.deleteId = null;
     this.snapshotView = "list";
     this.snapshots = [];
@@ -662,7 +665,6 @@ export default class Revive extends View {
   backFromSnapshot(cx) {
     if (this.snapshotBusy) return;
     if (this.snapshotView !== "list") {
-      this.handle.focus();
       this.showSnapshots(cx);
       return;
     }
@@ -678,7 +680,7 @@ export default class Revive extends View {
     const list = this.snapshotView === "list";
     const naming = this.snapshotView === "name";
     const confirming = this.snapshotView === "detail" && this.deleteId === this.snapshot.id;
-    const body = panelBody("revive-snapshots-" + this.snapshotView, confirming ? NOTE_H : 0);
+    const body = panelBody("revive-snapshots-" + this.snapshotView, HEADER_H + (confirming ? NOTE_H : 0));
     const footer = panelFooter(t)
       .child(button(t, "snapshot-back", list ? "Back" : "Snapshots", (_e, cx) => this.backFromSnapshot(cx),
         { kind: "ghost", icon: "back", disabled: busy }))
@@ -789,6 +791,12 @@ export default class Revive extends View {
   }
 
   showRecovery(cx) {
+    if (this.snapshotBusy) return;
+    if (this.snapshotView) {
+      this.snapshotView = null;
+      this.deleteId = null;
+      this.handle.focus();
+    }
     this.dashboard = { rows: [], filter: null, results: [], pending: null, busy: false };
     this.loadRecovery(cx);
     cx.notify();
@@ -974,6 +982,8 @@ export default class Revive extends View {
   }
 
   header(t) {
+    const busy = this.busy || this.snapshotBusy;
+    const canClose = !this.dashboard?.busy && !this.snapshotBusy;
     return h_flex().flex_none().items_center().gap(12).px(20).py(18)
       .child(div().size(38).flex_none().rounded(11).bg(alpha(t.accent, "20")).flex().items_center().justify_center()
         .child(icon("logo", 22, t.accent)))
@@ -985,13 +995,13 @@ export default class Revive extends View {
         .child(this.sessionSummary(t)))
       .when(!this.dashboard, row => row.child(h_flex().items_center().gap(8)
         .child(button(t, "recovery-open", "Recovery", (_e, cx) => this.showRecovery(cx),
-          { small: true, icon: "pulse", disabled: this.busy }))
+          { small: true, icon: "pulse", disabled: busy }))
         .child(button(t, "snapshot-list", "Snapshots", (_e, cx) => this.showSnapshots(cx),
-          { small: true, icon: "layers", disabled: this.busy }))))
+          { small: true, icon: "layers", disabled: busy || this.snapshotView === "list" }))))
       .child(h_flex().id("close").size(28).rounded(7).items_center().justify_center()
-        .accessibility_label("Close Revive").tooltip(this.dashboard ? "Close Revive" : "Close Revive (Esc)")
-        .when(!this.dashboard?.busy, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
-        .on_click(() => { if (!this.dashboard?.busy) this.close(); })
+        .accessibility_label("Close Revive").tooltip(this.dashboard || this.snapshotView ? "Close Revive" : "Close Revive (Esc)")
+        .when(canClose, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
+        .on_click(() => { if (canClose) this.close(); })
         .child(icon("close", 16, t.muted)));
   }
 
@@ -1289,7 +1299,7 @@ export default class Revive extends View {
     if (this.dashboard) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().bg(t.popover).child(this.header(t)).child(this.recoveryPanel(t));
     if (this.snapshotView) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().bg(t.popover).child(this.snapshotPanel(t));
+      .w_full().bg(t.popover).child(this.header(t)).child(this.snapshotPanel(t));
     const others = this.entries.filter((e) => e.rec && e.address !== this.focus);
     const needs = others.filter((e) => NEEDS_YOU.has(e.state));
     const rest = others.filter((e) => !NEEDS_YOU.has(e.state));
