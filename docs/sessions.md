@@ -83,10 +83,7 @@ the confirmation stays under the title as you scroll. The original sessions
 and terminals stay intact. **Esc** cancels a deletion or goes back one view.
 Use **Refresh** (`R`) to reload the list or the open snapshot.
 
-[Snapshot list](../previews/snapshots.png) · [Save a snapshot](../previews/new-snapshot.png) · [Restore results](../previews/snapshot-detail.png) · [Delete from the list](../previews/delete-snapshot.png)
-
-These examples predate the shared header and the **Refresh** button.
-The [home example](../previews/home.png) also predates the note about Codex defaults.
+[Snapshot list](../previews/snapshots.png) · [Save a snapshot](../previews/new-snapshot.png) · [Restore results](../previews/snapshot-detail.png) · [Delete from the list](../previews/delete-snapshot.png) · [Delete from details](../previews/delete-snapshot-detail.png)
 
 Choose **Restore snapshot** from a local space to request a new tab for each eligible session in
 its saved folder. Revive checks the local agent data and skips sessions that are already
