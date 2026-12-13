@@ -318,7 +318,9 @@ export function codexConversation(session, { dirs = agentDirs(), requireMessage 
   if (!id) return null;
   for (const { day, name } of codexSessionFiles(join(dirs.codex, "sessions"))) {
     if (!name.toLowerCase().endsWith(`-${id}.jsonl`)) continue;
-    const head = codexHead(join(day, name));
+    const path = join(day, name);
+    try { if (!lstatSync(path).isFile()) continue; } catch { continue; }
+    const head = codexHead(path);
     if (canonicalSession("codex", head.id) === id && (!requireMessage || head.message?.trim())) return head;
   }
   return null;

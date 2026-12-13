@@ -125,8 +125,8 @@ latest release* when a newer release is out. To do it:
       is Refresh. An agent running
       with nothing on record gets the same card without an id or buttons, and a note
       that Revive has no record of it, so it can't be forked or brought back; for Codex
-      the note adds that Codex records a session at its first message, and not at all
-      while its shared background server runs it (`daemon_auto_start`).
+      the note suggests sending a first message and refreshing. A verified live
+      Codex session shows *Herdr Core* and offers **Remember** for persistence.
       Without an agent: a dashed `border` card with a terminal icon, *No agent in this
       terminal* and *Start one here and Revive remembers it from its first message.*
       (*Looking…* until the first list). On another machine: the same card, *The focused
@@ -190,6 +190,7 @@ latest release* when a newer release is out. To do it:
 | `mods/revive/icons/*.svg` | The dialog's icons (logo, folder, fork, copy, alert, …): Lucide-style strokes in `currentColor` |
 | `mods/revive/lib/update.js` | Dialog only: the installed `VERSION` and the daily check for a newer release |
 | `mods/revive/lib/runtime.js` | Dialog only: engine execution and Windows-to-Linux path conversion in Herdr's WSL mode |
+| `mods/revive/lib/native.js` | Engine only. Match local Herdr Core resume records to running Codex sessions |
 | `mods/revive/lib/sessions.js` | Engine only: finding a running agent's session from the files it writes, for one nobody recorded, and the folder a Claude Code one started in |
 | `mods/revive/revive.mjs` | The engine, run with the person's Node: hooks, the shell check, list, resume, adopt, install |
 | `mods/revive/lib/extension.js` | Extensions only: what pi's and omp's extensions share (running `revive.mjs hook` one at a time, the SIGTERM/SIGHUP listener) |
@@ -296,7 +297,8 @@ A running agent nobody recorded is found from its files: Claude Code by
 Cursor by the newest `<id>/` (folder or its `store.db`) in `~/.cursor/chats/<md5 of the
 cwd>/` written since then; Copilot CLI by the `~/.copilot/session-state/<id>/` that holds
 `inuse.<its pid>.lock`; Grok by the entry for its pid in `~/.grok/active_sessions.json`
-(`GROK_HOME`). Codex is matched by its initial prompt on the command line.
+(`GROK_HOME`). Codex uses a verified Herdr Core resume record when available,
+then falls back to matching the initial prompt on the command line.
 `adopt` can record a Claude Code, Codex or Grok session (see *Rules*).
 
 Checked by hand with droid 1.1.0 and cursor-agent 2026.10.22 on macOS: Droid reports
@@ -406,8 +408,8 @@ Not checked yet: a real reboot with a Muse session open.
   label is only asked whether a record exists: nothing in one can make adopt write
   anything, it grants nothing new, and what it writes is read back like a hook's record.
 - For Grok, `adopt` gets the session id from the `active_sessions.json` entry for its
-  process and uses the running process's folder. For Codex, it matches the initial prompt on
-  the command line. Droid's and Cursor's newest session files are used only for display.
+  process and uses the running process's folder. For Codex, it uses the same Core
+  or prompt match as `list`. Droid's and Cursor's newest session files are used only for display.
 - `adopt` skips a terminal with a record, another machine's, a one-shot run, a session it
   can't find, one already on record in another terminal or found in two (it would come
   back in two panes), and one whose folder it can't tell or that fails the check.
@@ -466,7 +468,14 @@ Not checked yet: a real reboot with a Muse session open.
   case. Fork is disabled for both, and so is the dialog's Resume button: the card shows
   the same reason before a click, and for needs the command with a **Copy command**
   button. `unresumable(rec)` in `lib/core.js` is the one test both use.
-- `list` checks the transcript only for the focused terminal's running session, the one
+- On POSIX, read the Core 0.1.23 `terminals.json` beside the default socket once
+  per inventory when needed. Require private ownership, a matching live kept
+  terminal and process, an active OSC 7577 `codex resume <uuid>` record and a
+  local rollout with a message in the verified folder. Use only the session ID
+  and verified folder. Never replay Core's command or expose its token. A
+  current hook wins. Unavailable or mismatched state leaves existing discovery
+  in place. Recheck the live session before opening a fork.
+- For agents recorded by hooks, `list` checks the transcript for the focused terminal, the one
   whose card offers Fork. pi's and omp's is the recorded session file. For Claude Code it
   says `forkable: false` only when it is sure: the agent's `sessions/<pid>.json` is in
   this process's folder. Otherwise it says `null` and the fork is let through, since an
@@ -474,7 +483,7 @@ Not checked yet: a real reboot with a Muse session open.
   elsewhere. A folder or variable named in a label is never taken as proof.
 - For a running Claude Code session nobody recorded, `list` also says `rememberable`:
   true when `adopt` can tell the folder it started in, false with `rememberWhy` when it
-  can't. Other agents get neither, and the dialog offers no **Remember** for them. The
+  can't. Codex and Grok also support **Remember** when identified. The
   dialog's **Remember** runs `adopt T`, which checks everything again.
 - `check` marks the terminal (`shell`, `since`, `resumed`) before printing, so a second
   shell can't resume the same session again.
@@ -508,7 +517,8 @@ Not checked yet: a real reboot with a Muse session open.
   It records a possible launch before handing the command to the UI. The UI
   polls `worktree-status` for an independent Codex rollout with the original ID
   as parent. The Codex command uses `--cd` and `--no-daemon` with existing fork
-  flags. Reopening reconciles the journal with Git and the terminal inventory.
+  flags. After a standalone update, an OS-confirmed running binary from the same
+  installation can satisfy the exact version check. Reopening reconciles the journal with Git and the terminal inventory.
   If the child has exited, a single saved Codex rollout matching the parent
   ID and destination can complete the request without opening another tab.
   The journal records the verified child ID
@@ -645,8 +655,8 @@ warns at every start about anything longer.
 the same interval as the main dialog. **Esc** cancels a confirmation or returns
 to the main dialog. The list stays fixed during confirmation and execution.
 
-- `recovery` lists remembered records on live local terminals. Sessions discovered
-  without a hook record must first be remembered. A running session takes precedence
+- `recovery` lists remembered records on live local terminals and verified
+  Core sessions as **Running** with only **Focus**. A running session takes precedence
   over older failure labels. Busy terminals, custom environments and unverified
   folders have an explanation and no retry button.
 - For pi and omp, check the recorded transcript path when available. For Claude
@@ -665,7 +675,8 @@ to the main dialog. The list stays fixed during confirmation and execution.
 
 The Revive dialog's **Snapshots** view is available even with an empty terminal list.
 **Save snapshot** captures remembered local records using the same live terminal
-inventory as `list`. Discovered sessions enter a snapshot only after **Remember**.
+inventory as `list`. Verified Core sessions are also eligible. Other discovered
+sessions enter a snapshot only after **Remember**.
 The snapshot commands are separate from hooks, shell startup, Resume, and Fork.
 
 - `snapshot-save NAME`, `snapshot-list`, `snapshot-show ID`, and `snapshot-delete ID`

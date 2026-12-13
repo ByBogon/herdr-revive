@@ -304,12 +304,31 @@ export default class Revive extends View {
 
   current() { return this.entries.find((e) => e.address === this.focus) ?? null; }
 
-  fork(entry, place) {
-    if (entry?.forkable === false || unforkable(entry?.rec)) return;
+  fork(entry, place, cx) {
+    if (this.busy || entry?.forkable === false || unforkable(entry?.rec)) return;
     const argv = command(entry?.rec, "fork");
     if (!argv) return;
-    this.close();
-    run("terminal.open", { argv, folder: entry.rec.cwd ?? undefined, place });
+    const open = () => {
+      this.close();
+      run("terminal.open", { argv, folder: entry.rec.cwd ?? undefined, place });
+    };
+    if (!entry.native) return open();
+    // The daemon can switch conversations while the dialog is open.
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const { entries } = await snapshotEngine("list", "--focus", entry.address);
+        const fresh = entries.find(e => e.address === entry.address);
+        if (!fresh?.native || !fresh.forkable || fresh.pid !== entry.pid || fresh.rec.session !== entry.rec.session ||
+            fresh.rec.cwd !== entry.rec.cwd || unforkable(fresh.rec)) throw new Error("Session changed. Refresh and try again.");
+        open();
+      } catch (error) {
+        this.note = { level: "error", text: error.message };
+      } finally {
+        this.busy = false;
+        cx.notify();
+      }
+    });
   }
 
   previewWorktree(entry, cx, review = !entry?.worktree?.id) {
@@ -507,7 +526,7 @@ export default class Revive extends View {
       cx.notify();
       return;
     }
-    this.snapshotAction(cx, "Couldn't save a snapshot. Check that remembered sessions and local state are available.", async () => {
+    this.snapshotAction(cx, "Couldn't save a snapshot. Check that eligible sessions and local state are available.", async () => {
       this.snapshot = await snapshotEngine("snapshot-save", name);
       this.snapshotResults = [];
       this.snapshotView = "detail";
@@ -591,7 +610,7 @@ export default class Revive extends View {
       .child(action("snapshot-save", busy ? "Saving…" : "Save snapshot", (_e, cx) => this.saveSnapshot(cx)));
     if (this.snapshotView === "list") {
       panel.child(action("snapshot-new", "Save snapshot", (_e, cx) => this.nameSnapshot(cx),
-        busy || !this.entries.some((entry) => entry.rec && !entry.unrecorded)));
+        busy || !this.entries.some((entry) => entry.rec && (!entry.unrecorded || entry.native))));
       if (!this.snapshots.length) panel.child(text(busy ? "Loading…" : "No snapshots saved."));
       for (const item of this.snapshots) {
         panel.child(h_flex().items_center().gap(8).p(8).rounded(8).bg(t.raised)
@@ -714,7 +733,7 @@ export default class Revive extends View {
         view.filter = group;
         cx.notify();
       }, { small: true, kind: group === filter ? "solid" : "outline" });
-      top.child(div().flex_1().text_size(12).text_color(t.muted).child(busy ? `Processed ${results.length} of ${view.total}` : "Local remembered sessions"))
+      top.child(div().flex_1().text_size(12).text_color(t.muted).child(busy ? `Processed ${results.length} of ${view.total}` : "Local sessions"))
         .child(button(t, "recovery-refresh", "Refresh", (_e, cx) => this.loadRecovery(cx), { small: true, hint: "R", disabled: busy || !!view.fetching }));
       filters = h_flex().flex_wrap().gap(6).px(20).py(10).child(select(null, `All ${rows.length}`));
       if (view.error) body.child(hint(t, view.error, t.ansi1));
@@ -757,7 +776,7 @@ export default class Revive extends View {
           .child(div().truncate().font_medium().text_size(12.5).text_color(t.foreground)
             .child(`${AGENTS[rec.agent]?.name ?? "Unknown agent"} · ${shortId(rec.session)} · ${address}`))
           .child(text([where, folder].filter(Boolean).join(" · ") || address)))
-        .when(!confirming, el => el.child(button(t, `focus-${address}`, "Focus", () => {
+        .when(!confirming, el => el.child(button(t, `focus-${row.key}`, "Focus", () => {
           this.close();
           run("pane.focus", { terminal: address });
         }, { small: true, kind: "ghost", disabled: this.dashboard.busy || !localSpace() })))
@@ -791,9 +810,9 @@ export default class Revive extends View {
     if (k === "w") { this.previewWorktree(entry, cx); return; }
     if (!entry?.rec) return;
     if (entry.state === "running" && canFork(entry.rec.agent)) {
-      if (k === "f") this.fork(entry, "right");
-      else if (k === "d") this.fork(entry, "down");
-      else if (k === "t") this.fork(entry, "tab");
+      if (k === "f") this.fork(entry, "right", cx);
+      else if (k === "d") this.fork(entry, "down", cx);
+      else if (k === "t") this.fork(entry, "tab", cx);
     } else if (k === "enter" && NEEDS_YOU.has(entry.state) && !unresumable(entry.rec)) this.resume(entry, cx);
   }
 
@@ -895,7 +914,8 @@ export default class Revive extends View {
     const remembers = Boolean(entry.unrecorded) && entry.rememberable != null;
     const rememberable = remembers && entry.rememberable && entry.forkable !== false;
     const notes = [
-      remembers ? `${NOT_RECORDED}: it can be forked, but won't come back by itself until you remember it.`
+      entry.native ? "Identified by Herdr Core. Choose Remember to keep this session in Revive after it stops."
+        : remembers ? `${NOT_RECORDED}: it can be forked, but won't come back by itself until you remember it.`
         : entry.unrecorded ? (forks ? `${NOT_RECORDED}: it can be forked, but won't come back by itself.`
           : `${NOT_RECORDED}: it won't come back by itself.`) : null,
       running && !forks ? `${agent?.name ?? rec.agent} can't fork a session.` : null,
@@ -922,9 +942,9 @@ export default class Revive extends View {
         .font_family(MONO).text_size(10.5).text_color(t.foreground).child(byHand)))
       .when(running || NEEDS_YOU.has(state), (el) => el.child(h_flex().gap(8).flex_wrap()
         .when(running && forks, (row) => row
-          .child(button(t, "fork-right", "Fork right", () => this.fork(entry, "right"), { kind: "solid", icon: "fork-right", hint: "F", disabled: empty }))
-          .child(button(t, "fork-down", "Below", () => this.fork(entry, "down"), { icon: "fork-down", hint: "D", disabled: empty }))
-          .child(button(t, "fork-tab", "New tab", () => this.fork(entry, "tab"), { icon: "fork-tab", hint: "T", disabled: empty })))
+          .child(button(t, "fork-right", "Fork right", (_e, cx) => this.fork(entry, "right", cx), { kind: "solid", icon: "fork-right", hint: "F", disabled: empty }))
+          .child(button(t, "fork-down", "Below", (_e, cx) => this.fork(entry, "down", cx), { icon: "fork-down", hint: "D", disabled: empty }))
+          .child(button(t, "fork-tab", "New tab", (_e, cx) => this.fork(entry, "tab", cx), { icon: "fork-tab", hint: "T", disabled: empty })))
         .when(running && (!entry.worktree?.review || entry.worktree?.id), row => row.child(button(t, "fork-worktree", "Fork into Worktree", (_e, cx) => this.previewWorktree(entry, cx, false),
           { hint: "W", disabled: !entry.worktree?.id || !localSpace() })))
         .when(remembers, (row) => row
@@ -947,7 +967,7 @@ export default class Revive extends View {
   unrecordedCard(t, entry) {
     const agent = AGENTS[entry.live];
     const why = entry.live === "codex"
-      ? "Revive has no record of this session, so it can't be forked or brought back. Codex records it at its first message, and not at all while its shared background server runs it (daemon_auto_start)."
+      ? "Revive couldn't identify this Codex session. Send a first message and refresh. With the shared daemon, Revive needs a matching Herdr Core resume record."
       : entry.live === "copilot"
         ? "Revive has no record of this session, so it can't be brought back. Copilot CLI records it at its first message."
         : entry.live === "agy"
@@ -992,7 +1012,7 @@ export default class Revive extends View {
       .when(!entry.unrecorded, (el) => el.child(h_flex().flex_none().gap(8).items_center()
         .child(div().text_size(11.5).text_color(t.dim).child("Auto"))
         .child(toggle(t, `auto-${i}`, Boolean(rec.auto), (_e, cx) => this.setAuto(entry, !rec.auto, cx)))))
-      .when(Boolean(entry.unrecorded), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child("not remembered")))
+      .when(Boolean(entry.unrecorded), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(entry.native ? "Herdr Core" : "not remembered")))
       .when(Boolean(entry.unrecorded) && Boolean(entry.rememberable), (el) => el
         .child(button(t, `remember-${i}`, "Remember", (_e, cx) => this.remember(entry, cx), { kind: "ghost", small: true, disabled: this.busy })))
       .when(needs, (el) => el.child(button(t, `resume-${i}`, "Resume", (_e, cx) => this.resume(entry, cx), { kind: "solid", small: true, hint: null, disabled: this.busy || Boolean(unresumable(rec)) })));

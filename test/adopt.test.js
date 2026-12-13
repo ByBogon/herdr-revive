@@ -129,7 +129,7 @@ test("adopt skips recorded terminals, one-shot runs, unknown sessions and other 
     "  t2  Claude Code: a one-shot run, with no session to bring back",
     "  t3  Claude Code: Revive can't find its session from its files",
     "  t4  Claude Code: Revive can't find its session from its files",
-    "  t5  Codex: Revive finds a Codex session only when its first message was given on the command line; start it again to record it",
+    "  t5  Codex: Revive couldn't verify this Codex session through Herdr Core or match its first message on the command line",
     "",
   ].join("\n"), "a recorded terminal, a shell and another machine's terminal say nothing");
 });
@@ -245,7 +245,7 @@ test("adopt T won't remember a Codex session while another start in its folder h
   assert.deepEqual(listEntries(w).filter((e) => e.unrecorded), []);
   const r = w.run(["adopt", t2]);
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /Won't remember Codex in t2: Revive finds a Codex session only when its first message was given on the command line/);
+  assert.match(r.stderr, /Won't remember Codex in t2: Revive couldn't verify this Codex session/);
   assert.deepEqual(w.calls(), []);
 });
 
@@ -277,7 +277,7 @@ test("adopt won't take a Codex option's value for its first message", POSIX_HARN
   assert.deepEqual(listEntries(w).filter((e) => e.unrecorded), []);
   const r = w.run(["adopt", t]);
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /Revive finds a Codex session only when its first message was given on the command line/);
+  assert.match(r.stderr, /Revive couldn't verify this Codex session/);
 });
 
 test("adopt leaves Droid alone even when the dialog finds its session", POSIX_HARNESS, () => {
