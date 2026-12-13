@@ -12,7 +12,7 @@ import { run, theme, focused, home, props, closeOverlay, notify, shared, setShar
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
 import { updater, VERSION, PROMPT, RELEASES } from "./lib/update.js";
-import { engineRunner, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
+import { engineRunner, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
  * Whether `herdr-app check` is loading the dialog: `init()` runs for real
@@ -88,6 +88,12 @@ const STATE = {
   failed: { word: "Resume failed", color: (t) => t.ansi1 },
 };
 const NEEDS_YOU = new Set(["lost", "interrupted", "failed"]);
+const GROUPS = {
+  recoverable: { name: "Recoverable", color: (t) => t.ansi3, verb: "Resume" },
+  failed: { name: "Failed", color: (t) => t.ansi1, verb: "Retry" },
+  missing: { name: "Missing", color: (t) => t.muted, verb: "Forget" },
+  running: { name: "Running", color: (t) => t.ansi2 },
+};
 // Claude Code and pi write a session down only once it has a message; until then a resume finds nothing.
 const NO_MESSAGE = "This session has no message yet, so there is nothing to fork. Send it one first.";
 const NOT_RECORDED = "Not recorded when it started (before Revive was installed, or with its hooks off)";
@@ -211,6 +217,7 @@ export default class Revive extends View {
     this.note = null;
     this.busy = false;
     this.programs = {};
+    this.dashboard = null;
     this.snapshotView = null;
     this.snapshotBusy = false;
     this.snapshotNote = null;
@@ -218,11 +225,11 @@ export default class Revive extends View {
     this.focus = focused()?.terminal ?? null;
     this.handle = cx.focus_handle();
     this.handle.focus();
-    // An overlay may not take focus while it is still opening; ask again once it is up.
-    cx.timer.after(120, () => this.handle.focus());
     this.update = updater({ shared, setShared, fetch, wait: (ms) => new Promise((done) => cx.timer.after(ms, () => done())) });
     // Under `herdr-app check`: draw, but run nothing (no engine, no refresh, no GitHub).
     if (checking()) { this.loading = false; return; }
+    // An overlay may not take focus while it is still opening; ask again once it is up.
+    cx.timer.after(120, () => this.handle.focus());
     this.load(cx, { setup: true });
     cx.timer.every(REFRESH_MS, (cx) => this.load(cx));
     cx.spawn(async (cx) => { await this.update.check(); cx.notify(); });
@@ -266,6 +273,7 @@ export default class Revive extends View {
    * until the next action.
    */
   load(cx, { setup = false } = {}) {
+    if (this.dashboard) { this.loadRecovery(cx); return; }
     if (setup) this.wantSetup = true;
     if (this.fetching) { this.again = true; return; }
     this.fetching = true;
@@ -531,17 +539,160 @@ export default class Revive extends View {
     return panel;
   }
 
+  showRecovery(cx) {
+    this.dashboard = { rows: [], filter: null, results: [], pending: null, busy: false };
+    this.loadRecovery(cx);
+    cx.notify();
+  }
+
+  backFromRecovery(cx) {
+    if (this.dashboard.busy) return;
+    if (this.dashboard.pending) this.dashboard.pending = null;
+    else this.dashboard = null;
+    this.load(cx);
+    cx.notify();
+  }
+
+  loadRecovery(cx) {
+    const view = this.dashboard;
+    if (view.fetching || view.pending || view.busy) return;
+    const request = {};
+    view.fetching = request;
+    cx.spawn(async (cx) => {
+      const result = await engine(["recovery"]);
+      if (this.dashboard !== view || view.fetching !== request) return;
+      view.fetching = null;
+      if (view.pending || view.busy) return;
+      try {
+        if (!result.ok) throw new Error(result.error);
+        const { entries } = JSON.parse(result.out);
+        if (!Array.isArray(entries)) throw new Error("Could not read the recovery inventory.");
+        view.rows = entries;
+        view.error = null;
+        view.loaded = true;
+      } catch (err) { view.error = err.message; }
+      cx.notify();
+    });
+  }
+
+  recover(rows, cx) {
+    const view = this.dashboard;
+    if (!rows.length || view.busy || view.error || !localSpace() || (view.pending && view.pending !== rows)) return;
+    if (!view.pending && (rows.length > 1 || rows[0].action === "forget" || rows[0].warning)) {
+      view.pending = rows;
+      cx.notify();
+      return;
+    }
+    view.busy = true;
+    // A poll started before this action must not replace the new inventory.
+    view.fetching = null;
+    view.pending = null;
+    view.results = [];
+    view.total = rows.length;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await runRecovery(rows, engine, localSpace, (row, text, ok) => {
+        view.results.push({ address: row.address, text, ok });
+        cx.notify();
+      });
+      view.busy = false;
+      view.rows = [];
+      view.loaded = false;
+      this.loadRecovery(cx);
+      cx.notify();
+    });
+  }
+
+  recoveryPanel(t) {
+    const view = this.dashboard;
+    const { rows, filter, busy, pending, results } = view;
+    const disabled = busy || !!view.error || !localSpace();
+    const back = button(t, "recovery-back", pending ? "Cancel" : "Back", (_e, cx) => this.backFromRecovery(cx), { small: true, disabled: busy });
+    const top = h_flex().items_center().gap(8).px(20).pb(12).child(back);
+    const body = v_flex().id(pending ? "confirm-scroll" : "recovery-scroll").min_h(0)
+      .max_h(listMaxH(82) ?? 450).overflow_y_scroll().px(20).pb(16).gap(6);
+    let filters;
+    if (!localSpace()) body.child(hint(t, "Switch to a local space to manage these sessions.", t.ansi3));
+    if (pending) {
+      const forget = pending[0].action === "forget";
+      const verb = GROUPS[pending[0].group].verb;
+      top.child(div().flex_1().text_color(t.foreground).child(`${verb} ${pending.length} session${pending.length === 1 ? "" : "s"}?`))
+        .child(button(t, "recovery-confirm", verb, (_e, cx) => this.recover(pending, cx), { small: true, kind: "solid", disabled }));
+      body.child(hint(t, forget ? "Remove these records from Revive. Terminals, conversations and snapshots stay intact."
+        : "Send resume commands to these terminals with their saved flags."));
+      for (const row of pending) body.child(this.recoveryRow(t, row, true));
+    } else {
+      const select = (group, label) => button(t, `filter-${group ?? "all"}`, label, (_e, cx) => {
+        view.filter = group;
+        cx.notify();
+      }, { small: true, kind: group === filter ? "solid" : "outline" });
+      top.child(div().flex_1().text_size(12).text_color(t.muted).child(busy ? `Processed ${results.length} of ${view.total}` : "Local remembered sessions"))
+        .child(button(t, "recovery-refresh", "Refresh", (_e, cx) => this.loadRecovery(cx), { small: true, hint: "R", disabled: busy || !!view.fetching }));
+      filters = h_flex().flex_wrap().gap(6).px(20).py(10).child(select(null, `All ${rows.length}`));
+      if (view.error) body.child(hint(t, view.error, t.ansi1));
+      if (results.length) {
+        const sent = results.filter(r => r.ok).map(r => r.address);
+        if (sent.length) body.child(hint(t, `${results.find(r => r.ok).text} · ${sent.join(", ")}`, t.ansi2));
+        for (const r of results) if (!r.ok) body.child(hint(t, `${r.address} · ${r.text}`, t.ansi1));
+      }
+      for (const [group, { name, color, verb }] of Object.entries(GROUPS)) {
+        const members = rows.filter(row => row.group === group);
+        filters.child(select(group, `${name} ${members.length}`));
+        if (!members.length || (filter && filter !== group)) continue;
+        const batch = recoveryBatch(members, group);
+        body.child(h_flex().items_center().gap(8).pt(6)
+          .child(div().size(7).rounded(4).bg(color(t)))
+          .child(div().flex_1().font_semibold().text_size(12).text_color(color(t)).child(name))
+          .when(batch.length > 1, el => el.child(button(t, `batch-${group}`, `${verb} ${batch.length}…`,
+            (_e, cx) => this.recover(batch, cx), { small: true, disabled }))));
+        for (const row of members) body.child(this.recoveryRow(t, row, false, disabled));
+      }
+      if (!view.error && !rows.some(row => !filter || row.group === filter)) {
+        body.child(this.emptyCard(t, !view.loaded ? "Checking sessions…" : filter ? `No ${GROUPS[filter].name.toLowerCase()} sessions` : "No sessions remembered yet",
+          filter ? "Choose All to see every group." : null));
+      }
+    }
+    return v_flex().child(top).child(div().h(1).bg(t.border))
+      .when(!!filters, panel => panel.child(filters))
+      .child(div().relative().min_h(0).flex_shrink(1).child(body)
+        .child(Scrollbar.vertical(pending ? "confirm-scroll" : "recovery-scroll").absolute().inset_0()));
+  }
+
+  recoveryRow(t, row, confirming, disabled = false) {
+    const { address, rec, where, group, reason, warning, action } = row;
+    const folder = tilde(rec.cwd ?? rec.cwdRefused);
+    const text = (value) => div().truncate().text_size(11.5).text_color(t.muted).child(value);
+    return v_flex().gap(5).p(10).rounded(9).bg(t.raised)
+      .child(h_flex().gap(10).items_center()
+        .child(this.agentTile(t, rec.agent, 28))
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(div().truncate().font_medium().text_size(12.5).text_color(t.foreground)
+            .child(`${AGENTS[rec.agent]?.name ?? "Unknown agent"} · ${shortId(rec.session)} · ${address}`))
+          .child(text([where, folder].filter(Boolean).join(" · ") || address)))
+        .when(!confirming, el => el.child(button(t, `focus-${address}`, "Focus", () => {
+          this.close();
+          run("pane.focus", { terminal: address });
+        }, { small: true, kind: "ghost", disabled: this.dashboard.busy || !localSpace() })))
+        .when(!confirming && !!action, el => el.child(button(t, `recover-${address}`, GROUPS[group].verb,
+          (_e, cx) => this.recover([row], cx), { small: true, disabled, kind: action === "forget" ? "outline" : "solid" }))))
+      .child(hint(t, reason, GROUPS[group].color(t)))
+      .when(!!warning, el => el.child(hint(t, warning, t.ansi3)))
+      .when(confirming && action === "resume" && rec.flags.length > 0, el => el.child(flagChips(t, rec.flags)));
+  }
+
   key(e, cx) {
     const entry = this.current();
     const k = e.key;
     if (k === "escape") {
       cx.stop_propagation();
-      if (this.snapshotView) this.backFromSnapshot(cx);
+      if (this.dashboard) this.backFromRecovery(cx);
+      else if (this.snapshotView) this.backFromSnapshot(cx);
       else this.close();
       return;
     }
     if (this.snapshotView) return;
     if (k === "r") { this.load(cx); return; }
+    if (this.dashboard) return;
     if (!entry?.rec) return;
     if (entry.state === "running" && canFork(entry.rec.agent)) {
       if (k === "f") this.fork(entry, "right");
@@ -561,10 +712,12 @@ export default class Revive extends View {
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Revive"))
           .child(div().px(6).rounded(6).bg(t.raised).border_1().border_color(t.border)
             .font_family(MONO).text_size(10.5).text_color(t.muted).child(VERSION)))
-        .child(div().text_size(12).text_color(t.dim).child("Agent sessions, remembered on their terminals")))
-      .when(!this.snapshotView, (row) => row
+        .child(div().truncate().text_size(12).text_color(t.dim).child(this.dashboard ? "Recovery Dashboard" : "Remembered agent sessions")))
+      .when(!this.snapshotView && !this.dashboard, (row) => row
+        .child(button(t, "recovery-open", "Recovery", (_e, cx) => this.showRecovery(cx), { small: true, disabled: this.busy }))
         .child(button(t, "snapshot-list", "Snapshots", (_e, cx) => this.showSnapshots(cx), { small: true })))
-      .child(button(t, "close", this.snapshotView ? "Close" : "Esc", () => this.close(), { kind: "outline", small: true, disabled: this.snapshotBusy }));
+      .child(button(t, "close", this.snapshotView || this.dashboard ? "Close" : "Esc", () => this.close(),
+        { kind: "outline", small: true, disabled: this.snapshotBusy || this.dashboard?.busy }));
   }
 
   /**
@@ -801,6 +954,8 @@ export default class Revive extends View {
 
   render(cx) {
     const t = theme();
+    if (this.dashboard) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .w_full().bg(t.popover).child(this.header(t)).child(this.recoveryPanel(t));
     if (this.snapshotView) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().bg(t.popover).child(this.header(t)).child(this.snapshotPanel(t));
     const others = this.entries.filter((e) => e.rec && e.address !== this.focus);

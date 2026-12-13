@@ -10,6 +10,7 @@
 //                                 resume a session lost to a restart, or nothing
 //   revive.mjs failed             the resume printed by `check` gave up at once
 //   revive.mjs list [--focus T]   every remembered session, as JSON, for the dialog
+//   revive.mjs recovery [resume|forget T KEY]  inspect or act on a dashboard row
 //   revive.mjs snapshot-{save,list,show,delete,prepare}
 //                                 save or reopen a named set of local sessions
 //   revive.mjs resume T           resume T's session in T's shell
@@ -31,6 +32,7 @@
 // Hooks never fail an agent: every error is swallowed and the exit code is 0.
 
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, renameSync, realpathSync, readlinkSync, rmSync, statSync, lstatSync, symlinkSync, chmodSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
@@ -38,11 +40,11 @@ import { delimiter, dirname, isAbsolute, join, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
-  AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs, forgetArgs, recordArgs,
+  AGENTS, agentKey, carriedFlags, safeFlags, attendedFlags, restores, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs, forgetArgs, recordArgs,
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
   canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession,
 } from "./lib/core.js";
-import { agentDirs, claudeProject, claudeStartFolder, findSession, snapshotSessionOnDisk } from "./lib/sessions.js";
+import { agentDirs, claudeProject, claudeStartFolder, codexSessionFiles, findSession, sessionDir, snapshotSessionOnDisk } from "./lib/sessions.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { VERSION } from "./lib/update.js";
 import {
@@ -559,14 +561,18 @@ const copilotDir = () => agentDirs({ ...process.env, HOME: homedir(), USERPROFIL
  * is all there is to check.
  */
 export function hasTranscript(rec) {
-  if (EXTENSION_AGENTS.includes(rec.agent)) return !rec.transcript || existsSync(rec.transcript);
-  if (rec.agent === "copilot") return existsSync(join(copilotDir(), "session-state", rec.session));
+  try { return transcriptExists(rec, existsSync); }
+  catch { return false; }
+}
+
+function transcriptExists(rec, exists) {
+  if (EXTENSION_AGENTS.includes(rec.agent)) return !rec.transcript || exists(rec.transcript);
+  if (rec.agent === "copilot") return exists(join(copilotDir(), "session-state", rec.session));
   if (rec.agent !== "claude") return true;
   const projects = join(claudeDir(), "projects");
   const file = `${rec.session}.jsonl`;
-  if (rec.cwd && existsSync(join(projects, claudeProject(rec.cwd), file))) return true;
-  try { return readdirSync(projects).some((dir) => existsSync(join(projects, dir, file))); }
-  catch { return false; }
+  if (rec.cwd && exists(join(projects, claudeProject(rec.cwd), file))) return true;
+  return exists(projects) && readdirSync(projects).some((dir) => exists(join(projects, dir, file)));
 }
 
 async function check(args) {
@@ -917,11 +923,116 @@ async function checkSnapshotEntry(entry) {
 
 const json = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 
-async function resume(args) {
+// A dashboard action must still refer to the same record and foreground
+// program the user saw, including its flags, folder, and Continue setting.
+function recoveryKey(t, rec) {
+  return createHash("sha256").update(JSON.stringify([
+    t.address, t.pid, t.foreground?.pid, t.foreground?.argv, rec,
+  ])).digest("hex");
+}
+
+// A permissions error is not proof that the user has lost a file. Only
+// offer Forget for an absent path, never for an unreadable session store.
+function present(path) {
+  try { return Boolean(statSync(path)); }
+  catch (err) {
+    if (err.code === "ENOENT" || err.code === "ENOTDIR") return false;
+    throw err;
+  }
+}
+
+// Read directory entries once per inventory, without opening conversations.
+function recoveryFiles() {
+  const dirs = agentDirs();
+  let rollouts;
+  return (rec) => {
+    const { agent, session, cwd } = rec;
+    if (agent === "cursor") return present(join(sessionDir(agent, dirs, cwd), session, "store.db"));
+    if (agent === "droid") return present(join(sessionDir(agent, dirs, cwd), `${session}.jsonl`));
+    if (agent === "codex" && snapshotId(session, agent)) {
+      if (!rollouts) {
+        const root = join(dirs.codex, "sessions");
+        const ids = new Set();
+        if (present(root)) for (const { name } of codexSessionFiles(root, readdirSync)) {
+          const id = /-([a-f0-9-]{36})\.jsonl$/i.exec(name)?.[1];
+          if (id) ids.add(id.toLowerCase());
+        }
+        rollouts = ids;
+      }
+      return rollouts.has(session.toLowerCase());
+    }
+    return transcriptExists(rec, present);
+  };
+}
+
+function recoveryInfo(t, entry, procs, files, running) {
+  const { rec, state } = entry;
+  const blocked = (reason) => ({ group: "failed", reason });
+  const missing = (reason) => ({ group: "missing", reason, action: "forget" });
+  if (state === "running") return { group: "running", reason: "Active in this terminal" };
+  if (!snapshotAgent(rec.agent) || !validId(rec.session)) return blocked("Unknown agent or invalid session ID.");
+  if (running.has(sessionIdentity(rec.agent, rec.session))) return blocked("Already running in another terminal.");
+  const elapsed = Date.now() - rec.resumed;
+  if (!rec.failed && elapsed >= 0 && elapsed < 15_000) {
+    return { group: "recoverable", reason: "Resume sent. Waiting for the agent to start." };
+  }
+  const fg = t.foreground;
+  if (!fg?.pid || !t.pid || !promptShell(fg.argv ?? []) ||
+      (fg.pid !== t.pid && !idleWrappedShell(procs, fg, t.pid))) return blocked("No idle shell. Check the terminal first.");
+  if (rec.needs.length) return blocked(`Requires ${rec.needs.join(", ")}. Resume from its own shell.`);
+  try {
+    if (rec.cwdRefused && !present(rec.cwdRefused)) return missing("Working folder is missing.");
+    if (!rec.cwd || !snapshotFolder(rec.cwd)) return blocked("Working folder could not be verified.");
+    if (!files(rec)) return missing("Local session data is missing.");
+  } catch { return blocked("Could not check the folder or session data. Check access and refresh."); }
+  const warning = [
+    restores(rec) && "Continue may run unfinished tools again.",
+    attendedFlags(rec.agent, rec.flags).dropped.length && "Resume keeps the original permission flags.",
+  ].filter(Boolean).join(" ");
+  return {
+    group: state === "failed" ? "failed" : "recoverable", action: "resume", warning,
+    reason: state === "failed" ? "The last resume failed. Check the terminal for details."
+      : state === "lost" ? "Terminal restarted" : "Agent interrupted",
+  };
+}
+
+async function recovery([action, address, key]) {
+  if (action !== undefined && (!["resume", "forget"].includes(action) || !terminalAddress(address) || !key)) {
+    throw new Error("Invalid recovery action.");
+  }
+  const terminals = await listTerminals({ localOnly: true });
+  const pids = terminals.flatMap(t => [t.pid, t.foreground?.pid]).filter(Boolean);
+  const wrapped = terminals.some(t => t.foreground?.pid !== t.pid && promptShell(t.foreground?.argv ?? []));
+  const procs = pids.length ? await processes(wrapped ? null : [...new Set(pids)]) : new Map();
+  primeOwners(terminals);
+  const records = terminals.map(t => ({
+    t, entry: describe(t, procs.get(t.pid)?.since, null, procs.get(t.foreground?.pid)?.since, procs),
+  }));
+  const running = new Set(records.filter(({ entry: e }) => e.state === "running")
+    .map(({ entry: e }) => sessionIdentity(e.rec.agent, e.rec.session)));
+  const files = recoveryFiles();
+  const rows = [];
+  for (const { t, entry } of records) {
+    if (!terminalAddress(t.address) || !entry.rec || entry.unrecorded || (action && t.address !== address)) continue;
+    const info = recoveryInfo(t, entry, procs, files, running);
+    rows.push({ ...entry, ...info, key: recoveryKey(t, entry.rec) });
+  }
+  if (!action) return json({ entries: rows });
+  const row = rows.find(r => r.key === key && r.action === action);
+  if (!row) throw new Error("Session or recovery status changed. Refresh and try again.");
+  if (action === "resume") return resume([address], key);
+  // Forget only this session. Preserve the terminal, choices, and any new occupant.
+  await label(address, forgetArgs(row.rec.session));
+}
+
+async function resume(args, expected = null) {
   const t = args[0];
   const terminal = await getTerminal(t);
   const rec = loadRecord(terminal.labels, terminal.address || t);
   if (!rec) throw new Error(`${t} has no remembered session.`);
+  if (expected && (terminal.state !== "live" || terminal.address !== t || recoveryKey(terminal, rec) !== expected)) {
+    throw new Error("The terminal changed. Refresh and try again.");
+  }
   // Herdr can show a killed agent as the foreground for a moment on Windows.
   const fgGone = IS_WIN && terminal.foreground?.pid ? foregroundGone(terminal, await processes([terminal.foreground.pid])) : false;
   const live = fgGone ? null : liveAgent(terminal);
@@ -945,16 +1056,30 @@ async function resume(args) {
   if (why?.folder) throw new Error(`Won't resume: its folder ${tilde(why.folder)} is missing, not yours, or writable by others.`);
   if (why?.needs) throw new Error(`Won't resume here: it ran with ${why.needs.join(", ")}, which Revive doesn't carry. ${needsHint(rec, { dialect })}`);
   if (!hasTranscript(rec)) {
+    if (expected) throw new Error("Session data is unavailable. Refresh to check the record.");
     await label(t, clearArgs());
     throw new Error("That session never got a message, so there is nothing to resume. Forgot it.");
   }
-  await label(t, resumedArgs({ pid: terminal.pid, since: await startOf(terminal.pid) }));
+  const mark = resumedArgs({ pid: terminal.pid, since: await startOf(terminal.pid) });
+  if (!expected) await label(t, mark);
   // Run from inside a herdr terminal, `hc send` delivers the text as a note from
   // that terminal (`<hc from="t3">…</hc>`), which the shell can't run.
   const { HC_TERMINAL_ID: _, ...env } = process.env;
   // `hc send` waits for a half-typed draft in the terminal (up to 60 s), and a
   // loaded machine is slow to start it: 10 s reports a send that still arrives.
-  await hc(["send", t, line], env, { timeout: 90_000 });
+  try { await hc(["send", t, line], env, { timeout: 90_000 }); }
+  catch (err) {
+    if (expected) throw new Error("Could not confirm delivery. Check the terminal before retrying.");
+    throw err;
+  }
+  if (expected) {
+    // A rejected send must leave a failed session retryable. A hook may have
+    // recorded another session while Core was waiting for a draft to clear.
+    try {
+      const current = await getTerminal(t);
+      if (current.pid === terminal.pid && recoveryKey(terminal, loadRecord(current.labels, t)) === expected) await label(t, mark);
+    } catch { throw new Error("Resume sent, but recording it failed. Check the terminal."); }
+  }
 }
 
 /**
@@ -1947,6 +2072,7 @@ const COMMANDS = {
   check: { run: check, quiet: true },
   failed: { run: failed, quiet: true },
   list: { run: list },
+  recovery: { run: recovery },
   resume: { run: resume },
   "snapshot-save": { run: async ([name]) => json(await captureSnapshot(name)) },
   "snapshot-list": { run: () => json(listSnapshots()) },

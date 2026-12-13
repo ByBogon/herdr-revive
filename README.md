@@ -85,8 +85,32 @@ the Linux agents and zsh/bash, rather than the Windows PowerShell profile.
   and the subagents it left unfinished (see [pi and omp](#pi-and-omp)).
 - **Session snapshots.** Save a named set of remembered sessions and reopen it in new
   tabs, even after the original terminals are gone.
+- **Recovery dashboard.** See which local sessions need attention, retry failed
+  resumes and forget missing records from one place.
 - **Nothing to run.** No background process. The live session records are labels on their
   herdr-core terminals.
+
+## Recovery dashboard
+
+Open **Revive → Recovery** to see remembered sessions on local terminals. Choose a
+status to filter the list, **Focus** to inspect a terminal or **R** to refresh.
+
+| Status | What you can do |
+| --- | --- |
+| Recoverable | **Resume** an interrupted session in its original terminal. |
+| Failed | Check the reason. **Retry** a failed resume once the terminal is ready. |
+| Missing | Check the saved folder or session file. Restore it and refresh, or **Forget** the record. |
+| Running | **Focus** the terminal where the agent is active. |
+
+When several sessions in a group qualify, use the numbered action to review the
+list and confirm the batch. Revive sends one resume per conversation in the batch.
+Sessions with permission overrides or **Continue** in omp need individual confirmation.
+**Resume sent** means the command reached the terminal. Look for **Running** to
+confirm startup. Some agents check their own session IDs only when they start.
+
+**Forget** requires confirmation and leaves the terminal, conversation files,
+snapshots and Auto and Continue settings intact. If the original terminal is
+gone, use a saved snapshot to open a new tab.
 
 ## Session snapshots
 
