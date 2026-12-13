@@ -4,10 +4,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
+import { mkdtempSync, mkdirSync, renameSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentDirs, claudeProject, claudeStartFolder, findSession, savedCodexFork, sessionDir } from "../mods/revive/lib/sessions.js";
+import { agentDirs, claudeProject, claudeStartFolder, codexConversation, findSession, savedCodexFork, sessionDir } from "../mods/revive/lib/sessions.js";
+import { POSIX_HARNESS } from "./helpers/platform.js";
 import { codexPrompt } from "../mods/revive/lib/core.js";
 
 const A = "11111111-1111-4111-8111-111111111111";
@@ -116,8 +117,20 @@ const rollout = (dirs, { id, cwd = CWD, start = T0 + 3_000, message = "fix the b
   const file = join(dir, `rollout-x-${id}.jsonl`);
   writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
   at(file, written);
+  return file;
 };
 const codexArgv = (prompt) => ["node", "/npm/codex/bin/codex.js", "--no-daemon", "-c", "features.hooks=false", ...(prompt ? [prompt] : [])];
+
+test("Codex conversation verification skips a symlinked rollout but reads a regular file", POSIX_HARNESS, () => {
+  const dirs = agentDirs({ CODEX_HOME: home() });
+  const path = rollout(dirs, { id: A });
+  const target = join(dirs.codex, "conversation.jsonl");
+  renameSync(path, target);
+  symlinkSync(target, path);
+  assert.equal(codexConversation(A, { dirs }), null);
+  rollout(dirs, { id: A, start: T0 + 86_400_000 });
+  assert.equal(codexConversation(A, { dirs }).id, A);
+});
 
 test("a saved Codex fork needs one distinct child matching the source, folder and filename", () => {
   const dirs = agentDirs({ HOME: home() });

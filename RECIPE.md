@@ -478,7 +478,9 @@ Not checked yet: a real reboot with a Muse session open.
   or `HC_SOCKET` is nonempty and differs from the selected path.
   Require private ownership, a matching live kept
   terminal and process, an active OSC 7577 `codex resume <uuid>` record and a
-  local rollout with a message in the verified folder. Use only the session ID
+  local rollout with a message in the verified folder. Core and worktree
+  conversation checks skip symlinked rollout files, including those under
+  a custom `CODEX_HOME`. Use only the session ID
   and verified folder. Never replay Core's command or expose its token. A
   current hook wins. Unavailable or mismatched state leaves existing discovery
   in place. With `REVIVE_DEBUG=1`, report one fixed rejection reason on
