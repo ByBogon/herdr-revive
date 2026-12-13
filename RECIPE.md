@@ -128,6 +128,8 @@ latest release* when a newer release is out. To do it:
       the note suggests sending a first message and refreshing. A verified live
       Codex session shows *Herdr Core*. Offer **Remember** for persistence
       only when eligible. An older record disables the button with a reason.
+      Explain that forks and resumes use Codex defaults because original
+      launch flags are unavailable. Keep flags empty on Remember too.
       Without an agent: a dashed `border` card with a terminal icon, *No agent in this
       terminal* and *Start one here and Revive remembers it from its first message.*
       (*Looking…* until the first list). On another machine: the same card, *The focused

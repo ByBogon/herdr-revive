@@ -42,6 +42,7 @@ and the Recovery dashboard. **Remember** saves it on the terminal for later
 recovery. If the terminal already remembers another session, **Remember**
 is disabled. The older record stays in Recovery. While the Core session
 is active, new snapshots include only that session for this terminal.
+Core-identified sessions fork and resume with Codex defaults.
 [How Codex identification works](agents.md#codex).
 
 For other agents, start a new session after installation. See

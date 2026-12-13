@@ -51,6 +51,9 @@ session is active. When available, choose **Remember** to keep a Revive
 record after it stops. Revive preserves any older record on the terminal.
 [Worktree forks](sessions.md#fork-into-worktree) also require a verified CLI build.
 
+- Core cannot provide the original launch flags. Forks and resumes use
+  Codex defaults for model, sandbox and approvals, even after **Remember**.
+  Revive does not replay options such as `-m`, `--sandbox` or `--yolo`.
 - A current hook record takes priority. Core discovery requires a matching
   terminal, foreground Codex process, working folder and local conversation
   with a message. It depends on the private state format in Core 0.1.23.

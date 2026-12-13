@@ -1375,7 +1375,7 @@ function adoption(t, procs) {
       agent,
       session,
       cwd,
-      flags: JSON.stringify(carriedFlags(agent, argv)),
+      flags: JSON.stringify(t[NATIVE] ? [] : carriedFlags(agent, argv)),
       env: null,
       needs: needs.length ? JSON.stringify(needs) : null,
       // Only pi and omp name a session file.

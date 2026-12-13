@@ -12,7 +12,7 @@ import { run, theme, focused, home, props, closeOverlay, notify, shared, setShar
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
 import { updater, VERSION, PROMPT, RELEASES } from "./lib/update.js";
-import { engineRunner, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
+import { engineRunner, nativeSessionNote, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
  * Whether `herdr-app check` is loading the dialog: `init()` runs for real
@@ -915,8 +915,7 @@ export default class Revive extends View {
     const remembers = Boolean(entry.unrecorded) && entry.rememberable != null;
     const rememberable = remembers && entry.rememberable && entry.forkable !== false;
     const notes = [
-      entry.native ? (rememberable ? "Identified by Herdr Core. Choose Remember to keep this session in Revive after it stops."
-        : "Identified by Herdr Core. Snapshots include the active session for this terminal.")
+      entry.native ? nativeSessionNote(entry)
         : remembers ? `${NOT_RECORDED}: it can be forked, but won't come back by itself until you remember it.`
         : entry.unrecorded ? (forks ? `${NOT_RECORDED}: it can be forked, but won't come back by itself.`
           : `${NOT_RECORDED}: it won't come back by itself.`) : null,

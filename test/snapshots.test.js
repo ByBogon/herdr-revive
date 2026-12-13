@@ -7,7 +7,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { command } from "../mods/revive/lib/core.js";
 import { claudeProject, sessionDir, agentDirs } from "../mods/revive/lib/sessions.js";
-import { openWorktreeFork, restoreSnapshot } from "../mods/revive/lib/runtime.js";
+import { nativeSessionNote, openWorktreeFork, restoreSnapshot } from "../mods/revive/lib/runtime.js";
 import { snapshotFlags, snapshotFolder } from "../mods/revive/lib/snapshots.js";
 import { vetSnapshotFolder, snapshotGitExecutable } from "../mods/revive/revive.mjs";
 import { POSIX_HARNESS, WINDOWS } from "./helpers/platform.js";
@@ -122,6 +122,23 @@ test("Core identifies a live daemon session for fork, recovery, snapshots and ex
   assert.equal(run("list").entries[0].unrecorded, undefined);
 });
 
+test("Core sessions use Codex defaults on the card, in snapshots and after Remember", POSIX_HARNESS, (t) => {
+  const { session, live, publish, run, cli } = nativeHarness(t);
+  live.foreground.argv.push("--yolo", "-m", "other", "--sandbox", "danger-full-access");
+  publish();
+  const [entry] = run("list", "--focus", "t1").entries;
+  assert.ok(entry.native && entry.forkable);
+  assert.match(nativeSessionNote(entry), /Fork and resume use Codex defaults.*launch flags.*Choose Remember/);
+  assert.deepEqual(entry.rec.flags, []);
+  assert.deepEqual(command(entry.rec, "fork"), ["codex", "fork", session]);
+  assert.deepEqual(command(entry.rec), ["codex", "resume", session]);
+  assert.deepEqual(run("snapshot-save", "Defaults").entries[0].flags, []);
+  assert.equal(cli("adopt", "t1").status, 0);
+  const [remembered] = run("list").entries;
+  assert.equal(remembered.unrecorded, undefined);
+  assert.deepEqual(command(remembered.rec), ["codex", "resume", session]);
+});
+
 function standaloneHarness(t) {
   const harness = nativeHarness(t);
   const { cwd, home, env, git, run, nodeArgs } = harness;
@@ -218,6 +235,8 @@ test("a stale hook record blocks Remember but leaves the active Core session ava
   assert.equal(entry.rec.session, session);
   assert.equal(entry.rememberable, false);
   assert.match(entry.rememberWhy, /already remembers another session/);
+  assert.doesNotMatch(nativeSessionNote(entry), /Choose Remember/);
+  assert.match(nativeSessionNote(entry), /Snapshots include the active session/);
   const [running, saved] = run("recovery").entries;
   assert.equal(running.group, "running");
   assert.equal(running.rec.session, session);
