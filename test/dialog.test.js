@@ -180,3 +180,28 @@ test("snapshot header keeps navigation, protects busy actions and lets Escape st
   click("close");
   assert.ok(host.closed);
 });
+
+test("opening or saving a snapshot restores dialog focus only after a valid response", async () => {
+  const { click, get, settle, host, view } = await list();
+  const before = host.focuses;
+  click("snapshot-one");
+  await settle(null);
+  assert.equal(host.focuses, before);
+  assert.match(labels(get("revive-snapshots-list")), /missing, damaged/);
+  click("snapshot-one");
+  await settle(snapshot);
+  assert.equal(host.focuses, before + 1);
+  click("snapshot-back");
+  await settle([item]);
+  click("snapshot-new");
+  view.snapshotName.set_value("Example");
+  click("snapshot-save");
+  await settle(null);
+  assert.match(labels(get("revive-snapshots-name")), /Couldn't save/);
+  assert.equal(view.snapshotName.value(), "Example");
+  const naming = host.focuses;
+  click("snapshot-save");
+  await settle(snapshot);
+  assert.equal(host.focuses, naming + 1);
+  assert.ok(get("snapshot-restore"));
+});

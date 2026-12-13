@@ -602,20 +602,24 @@ export default class Revive extends View {
       return;
     }
     this.snapshotAction(cx, "Couldn't save a snapshot. Check that eligible sessions and local state are available.", async () => {
-      this.snapshot = await snapshotEngine("snapshot-save", name);
-      this.snapshotResults = [];
-      this.snapshotView = "detail";
-      this.handle.focus();
+      this.openSnapshot(await snapshotEngine("snapshot-save", name));
     });
   }
 
   showSnapshot(id, cx) {
     this.deleteId = null;
     this.snapshotAction(cx, "This snapshot is missing, damaged, or has been edited.", async () => {
-      this.snapshot = await snapshotEngine("snapshot-show", id);
-      this.snapshotResults = [];
-      this.snapshotView = "detail";
+      this.openSnapshot(await snapshotEngine("snapshot-show", id));
     });
+  }
+
+  openSnapshot(snapshot) {
+    if (!snapshot?.id || !Array.isArray(snapshot.entries)) throw new Error("Invalid snapshot");
+    this.snapshot = snapshot;
+    this.snapshotResults = [];
+    this.snapshotTokens = [];
+    this.snapshotView = "detail";
+    this.handle.focus();
   }
 
   deleteSnapshot(id, cx) {
