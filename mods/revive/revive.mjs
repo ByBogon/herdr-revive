@@ -984,7 +984,7 @@ function worktreeSource(t, rec, procs) {
 // Never use a binary path supplied by a terminal's OSC resume command.
 async function runningStandalone(bin, pid, version) {
   try {
-    const releases = join(homedir(), ".codex", "packages", "standalone", "releases");
+    const releases = join(agentDirs().codex, "packages", "standalone", "releases");
     const current = realpathSync(bin);
     const release = dirname(dirname(current));
     if (dirname(release) !== releases || current !== join(release, "bin", "codex")) return null;

@@ -519,7 +519,9 @@ Not checked yet: a real reboot with a Muse session open.
   polls `worktree-status` for an independent Codex rollout with the original ID
   as parent. The Codex command uses `--cd` and `--no-daemon` with existing fork
   flags. After a standalone update, an OS-confirmed running binary from the same
-  installation can satisfy the exact version check. Reopening reconciles the journal with Git and the terminal inventory.
+  installation under `$CODEX_HOME/packages/standalone/releases` (default
+  `~/.codex/packages/standalone/releases`) can satisfy the exact version
+  check. The usual launch requirements still apply. Reopening reconciles the journal with Git and the terminal inventory.
   If the child has exited, a single saved Codex rollout matching the parent
   ID and destination can complete the request without opening another tab.
   The journal records the verified child ID

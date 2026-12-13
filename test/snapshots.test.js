@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawnSync, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -122,8 +122,9 @@ test("Core identifies a live daemon session for fork, recovery, snapshots and ex
   assert.equal(run("list").entries[0].unrecorded, undefined);
 });
 
-test("a worktree uses the verified standalone sibling only when the OS identifies it for the foreground PID", POSIX_HARNESS, (t) => {
-  const { cwd, home, env, git, run, nodeArgs } = nativeHarness(t);
+function standaloneHarness(t) {
+  const harness = nativeHarness(t);
+  const { cwd, home, env, git, run, nodeArgs } = harness;
   git(cwd, "init", "-q", "-b", "main");
   git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "initial");
   const releases = join(home, ".codex", "packages", "standalone", "releases");
@@ -140,6 +141,11 @@ test("a worktree uses the verified standalone sibling only when the OS identifie
   // Production keeps its absolute lsof and /proc paths.
   nodeArgs.push("--import", new URL("./helpers/standalone-probes.js", import.meta.url).href);
   const preview = () => run("list", "--focus", "t1", "--worktree").entries[0].worktree;
+  return { ...harness, preview, sibling };
+}
+
+test("a worktree uses the verified standalone sibling only when the OS identifies it for the foreground PID", POSIX_HARNESS, (t) => {
+  const { env, preview, sibling, run } = standaloneHarness(t);
   env.TEST_EXE = sibling + ".other";
   assert.match(preview().reason, /verified with Codex 0.177.3/);
   env.TEST_EXE = sibling;
@@ -147,6 +153,21 @@ test("a worktree uses the verified standalone sibling only when the OS identifie
   assert.equal(approved.bin, sibling);
   const request = run("worktree-create", "t1", JSON.stringify(approved), "forked");
   assert.equal(request.argv[0], sibling);
+});
+
+test("standalone lookup follows CODEX_HOME without bypassing launch requirements", POSIX_HARNESS, (t) => {
+  const { cwd, home, env, preview, sibling, live, publish, session } = standaloneHarness(t);
+  // A custom store still blocks native launches that need its environment.
+  // An independently recorded hook with no such need can use its sibling.
+  const original = join(home, ".codex");
+  env.CODEX_HOME = join(home, "custom");
+  renameSync(original, env.CODEX_HOME);
+  env.PATH = env.PATH.replace(original, env.CODEX_HOME);
+  env.TEST_EXE = sibling.replace(original, env.CODEX_HOME);
+  assert.match(preview().reason, /launch requirements/);
+  live.labels = { "revive.agent": "codex", "revive.session": session, "revive.cwd": cwd, "revive.at": String(Date.now()) };
+  publish();
+  assert.equal(preview().bin, env.TEST_EXE);
 });
 
 test("Core state must be private, current, local and corroborated by the Codex conversation", POSIX_HARNESS, (t) => {
