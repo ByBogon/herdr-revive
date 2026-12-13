@@ -236,9 +236,15 @@ test("Core state must be private, current, local and corroborated by the Codex c
   writeFileSync(file, "{");
   absent();
   save();
-  env.HC_TERMINAL_SOCKET = "/different/core.sock";
-  absent();
-  delete env.HC_TERMINAL_SOCKET;
+  for (const [key, value] of [["HC_TERMINAL_SOCKET", "/different/core.sock"], ["HC_SOCKET", "/other.sock"],
+    ["HC_SESSION", "other"], ["REVIVE_HC_SOCKET", "relative.sock"]]) {
+    env[key] = value;
+    absent();
+    delete env[key];
+  }
+  env.HC_SESSION = "default";
+  env.HC_SOCKET = env.HC_TERMINAL_SOCKET = env.REVIVE_HC_SOCKET = join(dirname(file), "custom.sock");
+  assert.equal(run("list").entries[0].native, true);
   chmodSync(file, 0o644);
   absent();
   chmodSync(file, 0o600);

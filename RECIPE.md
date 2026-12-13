@@ -472,7 +472,11 @@ Not checked yet: a real reboot with a Muse session open.
   the same reason before a click, and for needs the command with a **Copy command**
   button. `unresumable(rec)` in `lib/core.js` is the one test both use.
 - On POSIX, read the Core 0.1.23 `terminals.json` beside the default socket once
-  per inventory when needed. Require private ownership, a matching live kept
+  per inventory when needed. `REVIVE_HC_SOCKET` overrides the default socket
+  path. Skip Core discovery if that path is relative, if a nonempty
+  `HC_SESSION` differs from `default`, or if either `HC_TERMINAL_SOCKET`
+  or `HC_SOCKET` is nonempty and differs from the selected path.
+  Require private ownership, a matching live kept
   terminal and process, an active OSC 7577 `codex resume <uuid>` record and a
   local rollout with a message in the verified folder. Use only the session ID
   and verified folder. Never replay Core's command or expose its token. A
