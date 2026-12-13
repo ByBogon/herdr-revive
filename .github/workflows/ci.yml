@@ -22,7 +22,7 @@ jobs:
         # macOS too: the mod runs there, with zsh by default and a symlinked /tmp.
         # Windows: the PowerShell block and resume script run in pwsh and in Windows PowerShell 5.1.
         os: [ubuntu-latest, windows-latest]
-        node: [20, 22]
+        node: [22, 24]
     defaults:
       run:
         # Git Bash on Windows, so every step reads the same on both.

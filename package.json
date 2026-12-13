@@ -14,10 +14,10 @@
   "homepage": "https://github.com/dmazlum/herdr-revive#readme",
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
-    "test": "node scripts/run-tests.js",
+    "test": "node --test test/*.test.js",
     "lint": "eslint ."
   },
   "devDependencies": {
