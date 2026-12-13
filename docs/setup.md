@@ -58,9 +58,9 @@ Open Revive with the agent's terminal focused.
 | Key | What it does |
 | --- | --- |
 | `F` / `D` / `T` | Fork the focused agent right / below / to a new tab |
-| `W` | Preview a fork into a Git worktree |
+| `W` | Preview a worktree fork or review a saved request when indicated |
 | `Enter` | Resume the focused terminal's session |
-| `R` | Refresh |
+| `R` | Refresh home, Recovery, the snapshot list or snapshot details |
 | `Esc` | Go back or close the dialog |
 
 ## Verify the installation
