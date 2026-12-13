@@ -500,6 +500,20 @@ Not checked yet: a real reboot with a Muse session open.
   `omp … --fork <id>`, `droid … --fork <id>`. An agent with no fork (Cursor, Copilot CLI) gets no fork buttons or keys.
   A Claude Code session nobody recorded is forked in the folder it started in, as `adopt`
   finds it, or the one it is in now when that can't be told.
+- **Fork into Worktree** (`W`) is gated on live Herdr verification for each agent.
+  `list --worktree` reports eligibility and reads the preview or saved request.
+  `worktree-create` rechecks the source, commit, and staged, unstaged and
+  untracked status. It journals the approved request by local socket and
+  terminal before reserving a unique destination and using `git worktree add -b`.
+  It records a possible launch before handing the command to the UI. The UI
+  polls `worktree-status` for an independent Codex rollout with the original ID
+  as parent. The Codex command uses `--cd` and `--no-daemon` with existing fork
+  flags. Reopening reconciles the journal with Git and the terminal inventory
+  without resubmitting the request. The journal records the verified child ID
+  and completion. Each subsequent request claims an exclusive successor slot,
+  so earlier request IDs remain safe to replay. Review reports Git checkout
+  drift separately from agent verification. Partial resources stay available
+  for inspection.
 - pi's and omp's transcript check is the recorded session file: it exists, or the session never got
   a message. A record without one is let through.
 - Install ends by counting the running sessions `adopt` could remember (`adopt
@@ -703,3 +717,37 @@ The snapshot commands are separate from hooks, shell startup, Resume, and Fork.
   launches use that identity too, since their resume selector names the parent.
   The dialog reports open errors per session and labels an acknowledged request
   as unconfirmed until the session is visible.
+
+### Verifying a worktree fork
+
+Tested on macOS 15.8.3 with zsh, Herdr Core 0.1.23 and Codex CLI 0.177.3.
+In an isolated Core session, start Codex in a tracked subdirectory of a
+temporary repository. Give it a unique marker in conversation only. Keep it
+open. Run the worktree preview and creation commands and launch the returned
+argument vector in a second Core terminal at the returned folder. Ask the
+fork to repeat the marker without tools. Send a different follow-up to each
+terminal, then compare the session metadata and subsequent messages.
+
+The real fork recalled the marker, had a distinct ID linked to its source,
+and ran in the expected worktree subdirectory. Each conversation recorded
+only its own follow-up. A second test using the engine-generated launch
+arguments also recalled the marker. The engine verified the new ID after
+the first message. The source kept its staged, unstaged and untracked files.
+Some local Codex hooks exited with code 127, but both Revive records were
+present. The mod passed `herdr-app check mods/revive`. A desktop click-through,
+Linux, native Windows and WSL remain untested.
+
+The worktree capability remains disabled for the following agents. The
+commands are Revive's existing fork commands to exercise in an isolated Herdr
+session once the prerequisites are available. Use the marker, destination,
+new session ID and independent follow-ups described above for each agent.
+
+| Agent | Fork command to test from the destination | Live verification in the repair environment |
+| --- | --- | --- |
+| Claude Code | `claude --resume <id> --fork-session` | CLI 2.1.332 was present. `claude auth status` reported `loggedIn: false` and `authMethod: none`, so a live source conversation and recall test could not run. |
+| Pi | `pi --fork <id>` | `pi` was unavailable on PATH. |
+| omp | `omp --fork <id>` | `omp` was unavailable on PATH. |
+| Droid | `droid --fork <id>` | `droid` was unavailable on PATH. |
+| Grok | `grok --resume <id> --fork-session` | `grok` was unavailable on PATH. |
+
+The Claude Code fixture only covers disabled UI eligibility.

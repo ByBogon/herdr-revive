@@ -12,7 +12,7 @@ import { run, theme, focused, home, props, closeOverlay, notify, shared, setShar
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
 import { updater, VERSION, PROMPT, RELEASES } from "./lib/update.js";
-import { engineRunner, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
+import { engineRunner, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
  * Whether `herdr-app check` is loading the dialog: `init()` runs for real
@@ -280,7 +280,7 @@ export default class Revive extends View {
     this.again = false;
     cx.spawn(async (cx) => {
       const args = ["list"];
-      if (this.focus && !this.focus.includes("/")) args.push("--focus", this.focus);
+      if (this.focus && !this.focus.includes("/")) args.push("--focus", this.focus, "--worktree");
       if (this.wantSetup || !this.setup) { args.push("--setup"); this.wantSetup = false; }
       const r = await engine(args);
       this.fetching = false;
@@ -310,6 +310,94 @@ export default class Revive extends View {
     if (!argv) return;
     this.close();
     run("terminal.open", { argv, folder: entry.rec.cwd ?? undefined, place });
+  }
+
+  previewWorktree(entry, cx, review = !entry?.worktree?.id) {
+    if (this.worktreeView || !localSpace()) return;
+    if (!entry?.worktree) return;
+    const { review: saved, ...preview } = entry.worktree;
+    if (review && saved) {
+      this.worktreeView = { preview: saved.preview, done: true, note: saved.text };
+      cx.notify();
+      return;
+    }
+    if (!preview.id) return;
+    const branch = InputState.new({ placeholder: "New branch name" });
+    branch.set_value(preview.suggestedBranch);
+    branch.on("submit", (_e, cx) => this.confirmWorktree(cx));
+    this.worktreeView = { address: entry.address, preview, branch };
+    cx.notify();
+    cx.timer.after(0, () => this.worktreeView?.branch?.focus());
+  }
+
+  backFromWorktree(cx) {
+    if (this.worktreeView.busy) return;
+    this.worktreeView = null;
+    this.handle.focus();
+    this.load(cx);
+    cx.notify();
+  }
+
+  confirmWorktree(cx) {
+    const view = this.worktreeView;
+    if (!view || view.busy || view.done || !localSpace()) return;
+    const branch = view.branch.value();
+    view.busy = true;
+    view.note = "Creating Git branch and worktree…";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const request = await snapshotEngine("worktree-create", view.address, JSON.stringify(view.preview), branch);
+        if (request.error) {
+          view.note = `${request.error} · ${branch} · ${view.preview.target}`;
+        } else if (request.changed) {
+          view.preview = request.changed;
+          view.note = "The source changed. Review the updated details before confirming.";
+        } else if (request.pending) {
+          view.preview = request.pending.preview;
+          view.done = true;
+          view.note = request.pending.text;
+        } else {
+          view.done = true;
+          const result = await openWorktreeFork(request, {
+            local: localSpace,
+            open: async (options) => {
+              notify({ title: "Revive worktree created", body: `${request.branch} · ${request.target}` });
+              await run("terminal.open", options);
+            },
+            status: () => snapshotEngine("worktree-status", view.address, view.preview.id),
+            wait: (ms) => new Promise(resolve => cx.timer.after(ms, resolve)),
+            report: (note) => { view.note = note; cx.notify(); },
+          });
+          view.note = result.text;
+          notify({ title: "Revive worktree fork", body: result.text, level: result.ok ? "success" : "error" });
+        }
+      } catch (err) {
+        view.note = `${err.message} · ${branch} · ${view.preview.target}`;
+      } finally {
+        view.busy = false;
+        cx.notify();
+        if (!view.done) cx.timer.after(0, () => this.worktreeView === view && view.branch.focus());
+      }
+    });
+  }
+
+  worktreePanel(t) {
+    const view = this.worktreeView;
+    const { preview, busy, done, note } = view;
+    return v_flex().id("revive-worktree").max_h(listMaxH(0) ?? 450).overflow_y_scroll().p(20).gap(10)
+      .child(div().font_semibold().text_color(t.foreground).child("Fork into Worktree"))
+      .child(hint(t, `Source ${preview.branch === "HEAD" ? "detached HEAD" : preview.branch} · ${shortId(preview.commit)}`))
+      .child(hint(t, `Destination ${preview.target}`))
+      .child(hint(t, `Source changes · ${preview.changes.staged} staged · ${preview.changes.unstaged} unstaged · ${preview.changes.untracked} untracked`))
+      .child(hint(t, "Only committed HEAD will be used."))
+      .when(preview.rootFallback, el => el.child(hint(t, "The source subfolder is absent from HEAD. Codex will open at the new worktree root.")))
+      .when(!done && !busy, el => el.child(hint(t, "New branch name")).child(Input.new(view.branch)))
+      .when(Boolean(note), el => el.child(hint(t, note)))
+      .child(h_flex().gap(8)
+        .child(button(t, "worktree-back", done ? "Back" : "Cancel", (_e, cx) => this.backFromWorktree(cx), { disabled: busy }))
+        .when(!done, el => el.child(button(t, "worktree-confirm", "Create and fork", (_e, cx) => this.confirmWorktree(cx),
+          { kind: "solid", disabled: busy || !localSpace() }))));
   }
 
   resume(entry, cx) {
@@ -683,6 +771,13 @@ export default class Revive extends View {
   key(e, cx) {
     const entry = this.current();
     const k = e.key;
+    if (this.worktreeView) {
+      if (k === "escape") {
+        cx.stop_propagation();
+        this.backFromWorktree(cx);
+      }
+      return;
+    }
     if (k === "escape") {
       cx.stop_propagation();
       if (this.dashboard) this.backFromRecovery(cx);
@@ -693,6 +788,7 @@ export default class Revive extends View {
     if (this.snapshotView) return;
     if (k === "r") { this.load(cx); return; }
     if (this.dashboard) return;
+    if (k === "w") { this.previewWorktree(entry, cx); return; }
     if (!entry?.rec) return;
     if (entry.state === "running" && canFork(entry.rec.agent)) {
       if (k === "f") this.fork(entry, "right");
@@ -803,6 +899,7 @@ export default class Revive extends View {
         : entry.unrecorded ? (forks ? `${NOT_RECORDED}: it can be forked, but won't come back by itself.`
           : `${NOT_RECORDED}: it won't come back by itself.`) : null,
       running && !forks ? `${agent?.name ?? rec.agent} can't fork a session.` : null,
+      running ? (!localSpace() ? "Switch to a local space to fork into a worktree." : entry.worktree?.reason) : null,
       forks && empty ? blocked ?? (remembers ? NO_MESSAGE_UNRECORDED : NO_MESSAGE) : null,
       remembers && !entry.rememberable && entry.forkable !== false ? `Revive can't remember it: ${entry.rememberWhy}.` : null,
       stuck?.folder ? `Its folder ${tilde(stuck.folder)} is missing, not yours, or writable by others, so it isn't resumed here.` : null,
@@ -823,11 +920,13 @@ export default class Revive extends View {
       .when(notes.length > 0, (el) => el.child(v_flex().gap(4).children(notes.map((n) => hint(t, n)))))
       .when(Boolean(byHand), (el) => el.child(div().px(10).py(8).rounded(8).bg(t.background).border_1().border_color(t.border)
         .font_family(MONO).text_size(10.5).text_color(t.foreground).child(byHand)))
-      .when((running && forks) || NEEDS_YOU.has(state), (el) => el.child(h_flex().gap(8).flex_wrap()
+      .when(running || NEEDS_YOU.has(state), (el) => el.child(h_flex().gap(8).flex_wrap()
         .when(running && forks, (row) => row
           .child(button(t, "fork-right", "Fork right", () => this.fork(entry, "right"), { kind: "solid", icon: "fork-right", hint: "F", disabled: empty }))
           .child(button(t, "fork-down", "Below", () => this.fork(entry, "down"), { icon: "fork-down", hint: "D", disabled: empty }))
           .child(button(t, "fork-tab", "New tab", () => this.fork(entry, "tab"), { icon: "fork-tab", hint: "T", disabled: empty })))
+        .when(running && (!entry.worktree?.review || entry.worktree?.id), row => row.child(button(t, "fork-worktree", "Fork into Worktree", (_e, cx) => this.previewWorktree(entry, cx, false),
+          { hint: "W", disabled: !entry.worktree?.id || !localSpace() })))
         .when(remembers, (row) => row
           .child(button(t, "remember-here", this.busy ? "Remembering…" : "Remember", (_e, cx) => this.remember(entry, cx), { disabled: this.busy || !rememberable })))
         .when(NEEDS_YOU.has(state), (row) => row
@@ -954,6 +1053,8 @@ export default class Revive extends View {
 
   render(cx) {
     const t = theme();
+    if (this.worktreeView) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .w_full().bg(t.popover).child(this.worktreePanel(t));
     if (this.dashboard) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().bg(t.popover).child(this.header(t)).child(this.recoveryPanel(t));
     if (this.snapshotView) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
@@ -962,7 +1063,8 @@ export default class Revive extends View {
     const needs = others.filter((e) => NEEDS_YOU.has(e.state));
     const rest = others.filter((e) => !NEEDS_YOU.has(e.state));
     const mine = this.current();
-    const nothing = !this.loading && !others.length && !mine?.rec && !AGENTS[mine?.live] && !this.focus?.includes("/");
+    const savedWorktree = mine?.worktree?.review;
+    const nothing = !this.loading && !others.length && !mine?.rec && !savedWorktree && !AGENTS[mine?.live] && !this.focus?.includes("/");
     const latest = this.update?.available() ?? null;
     const back = cameBack(this.entries, { seen: shared(CAME_BACK_SEEN) });
     const listH = listMaxH((this.note ? NOTE_H : 0) + (latest ? UPDATE_H : 0) + (back.list.length ? CAME_BACK_H : 0));
@@ -981,6 +1083,7 @@ export default class Revive extends View {
         .when(!nothing, (el) => el.child(v_flex().px(20).pt(2).pb(14)
           .child(section(t, "FOCUSED TERMINAL"))
           .child(this.focusedCard(t))
+          .when(Boolean(savedWorktree) && localSpace(), el => el.child(button(t, "worktree-review", "Review worktree fork", (_e, cx) => this.previewWorktree(mine, cx, true), { hint: mine?.worktree?.id ? null : "W" })))
           .when(needs.length > 0, (b) => b.child(section(t, "NEEDS YOU", needs.length, t.ansi3))
             .child(v_flex().gap(4).children(needs.map((e, i) => this.row(t, e, `n${i}`, continueCol)))))
           .when(rest.length > 0, (b) => b.child(section(t, "OTHER SESSIONS"))

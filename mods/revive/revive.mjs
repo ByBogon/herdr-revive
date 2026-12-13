@@ -42,14 +42,16 @@ import { promisify } from "node:util";
 import {
   AGENTS, agentKey, carriedFlags, safeFlags, attendedFlags, restores, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs, forgetArgs, recordArgs,
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
-  canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession,
+  canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession, command,
 } from "./lib/core.js";
-import { agentDirs, claudeProject, claudeStartFolder, codexSessionFiles, findSession, sessionDir, snapshotSessionOnDisk } from "./lib/sessions.js";
+import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSessionFiles, findSession, sessionDir, snapshotSessionOnDisk } from "./lib/sessions.js";
+import { canStartWorktree, inspectWorktree, reconcileWorktree, submitWorktreeOperation } from "./lib/worktree.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { VERSION } from "./lib/update.js";
 import {
   deleteSnapshot, listSnapshots, readSnapshot, saveSnapshot, snapshotAgent, snapshotFlags,
   snapshotFolder, snapshotId, terminalAddress, validateSnapshotName, workspaceLabel, reserveOpen, releaseOpen, readyOpen, canSubmit,
+  readWorktreeJournal, writeWorktreeJournal,
 } from "./lib/snapshots.js";
 
 const run = promisify(execFile);
@@ -775,6 +777,31 @@ async function list(args) {
   }
   // The setup only changes on install; the dialog asks for it when it opens and after.
   const out = { entries };
+  if (args.includes("--worktree") && terminalAddress(focus)) {
+    const terminal = terminals.find((t) => t.address === focus);
+    const entry = entries.find((e) => e.address === focus);
+    try {
+      const journal = worktreeJournal(focus);
+      const record = journal.read();
+      const source = entry?.state === "running" && worktreeSource(terminal, entry.rec, procs);
+      const review = record && (!source || record.preview.source === source)
+        ? await worktreeOutcome(record, journal) : null;
+      if (entry) {
+        entry.worktree = review ? { review } : {};
+        if (terminal && entry.state === "running" && canStartWorktree(review)) {
+          try {
+            Object.assign(entry.worktree, (await worktreePreview(terminal, procs)).preview);
+          } catch (err) {
+            entry.worktree.reason = err.message;
+          }
+        }
+      } else if (review) {
+        entries.push({ address: focus, worktree: { review } });
+      }
+    } catch (err) {
+      if (entry) entry.worktree = { reason: err.message };
+    }
+  }
   if (args.includes("--setup")) out.setup = doctorReport();
   process.stdout.write(JSON.stringify(out) + "\n");
 }
@@ -922,6 +949,100 @@ async function checkSnapshotEntry(entry) {
 }
 
 const json = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+
+function worktreeSource(t, rec, procs) {
+  const since = procs.get(t.foreground?.pid)?.since;
+  if (!rec || !since) return null;
+  return createHash("sha256").update(JSON.stringify([t.address, t.pid, t.foreground.pid, since, rec.session])).digest("hex");
+}
+
+async function worktreePreview(t, procs, id) {
+  if (!terminalAddress(t.address) || t.state !== "live") throw new Error("The source terminal is no longer active.");
+  procs ??= await processes([t.pid, t.foreground?.pid].filter(Boolean));
+  const since = procs.get(t.foreground?.pid)?.since;
+  const { rec, state } = describe(t, procs.get(t.pid)?.since, t.address, since, procs, { forSnapshot: true });
+  if (!rec || state !== "running" || !since) throw new Error("Revive couldn't verify the active source session.");
+  const capability = AGENTS[rec.agent]?.worktreeFork;
+  if (!capability?.verifiedInHerdr) {
+    throw new Error(`Worktree fork is disabled for ${AGENTS[rec.agent].name} until conversation history, session isolation and the destination are verified in Herdr.`);
+  }
+  const fork = !unresumable(rec) && command(rec, "fork");
+  if (!fork) throw new Error("This session's launch requirements prevent a worktree fork.");
+  if (!snapshotId(rec.session, rec.agent) || !codexConversation(rec.session)) {
+    throw new Error("No recorded Codex conversation with a message is available in this session store.");
+  }
+  const cwd = vetSnapshotFolder(t.foreground?.cwd ?? t.cwd);
+  if (!cwd) throw new Error("The active folder is missing, inaccessible or writable by others.");
+  const git = await inspectWorktree(cwd, id);
+  if (!vetSnapshotFolder(dirname(git.reservation))) throw new Error("The worktree's parent directory failed the ownership check.");
+  const bin = whichCli(fork[0]);
+  if (!bin || !isAbsolute(bin)) throw new Error("Codex isn't available on the app's PATH.");
+  const version = await run(bin, ["--version"], { timeout: 4000, windowsHide: true }).catch(() => null);
+  if (version?.stdout.trim() !== `codex-cli ${capability.version}`) {
+    throw new Error(`Worktree fork has been verified with Codex ${capability.version}. Revive couldn't verify that executable here.`);
+  }
+  fork[0] = bin;
+  const source = worktreeSource(t, rec, procs);
+  return {
+    preview: { ...git, source, key: recoveryKey(t, rec), bin },
+    session: rec.session,
+    argv: capability.argv(fork, git.folder),
+  };
+}
+
+function worktreeJournal(address) {
+  const socket = process.env.HC_TERMINAL_SOCKET || defaultSocket();
+  return {
+    read: (id) => readWorktreeJournal(socket, address, id),
+    write: (record, exclusive) => writeWorktreeJournal(socket, address, record, exclusive),
+  };
+}
+
+async function worktreeOutcome(record, journal) {
+  return reconcileWorktree(record, {
+    findChild: async ({ session, preview }) =>
+      (await findWorktreeChild(session, preview.folder).catch(() => ({}))).session,
+    save: journal.write,
+  });
+}
+
+async function submitWorktree([address, raw, branch]) {
+  if (!terminalAddress(address)) throw new Error("Select a local source terminal.");
+  const approved = JSON.parse(raw);
+  if (!approved?.id || !approved.source) throw new Error("Open a new worktree preview.");
+  const journal = worktreeJournal(address);
+  return submitWorktreeOperation(approved, branch, {
+    ...journal,
+    readSource: () => getTerminal(address).then(t => worktreePreview(t, null, approved.id)),
+    reconcile: record => worktreeOutcome(record, journal),
+  });
+}
+
+async function worktreeStatus([address, id]) {
+  if (!terminalAddress(address) || !id) throw new Error("Select a worktree request.");
+  const journal = worktreeJournal(address);
+  const record = journal.read(id);
+  if (!record) throw new Error("The worktree request was not found.");
+  const outcome = await worktreeOutcome(record, journal);
+  return { session: outcome.child, checkoutMatches: outcome.checkoutMatches, text: outcome.text };
+}
+
+async function findWorktreeChild(source, folder) {
+  if (!snapshotId(source, "codex") || !vetSnapshotFolder(folder)) throw new Error("The destination folder could not be verified.");
+  const terminals = await listTerminals({ localOnly: true });
+  for (const t of terminals) {
+    if (liveAgent(t) !== "codex" || !t.foreground?.pid || vetSnapshotFolder(t.foreground.cwd ?? t.cwd) !== folder) continue;
+    const procs = await processes([t.pid, t.foreground.pid].filter(Boolean));
+    const since = procs.get(t.foreground.pid)?.since;
+    if (!since) continue;
+    const { rec, state } = describe(t, procs.get(t.pid)?.since, null, since, procs, { forSnapshot: true });
+    if (!rec || state !== "running" || rec.session === source) continue;
+    const conversation = codexConversation(rec.session, { requireMessage: false });
+    if (canonicalSession("codex", conversation?.forkedFrom) === canonicalSession("codex", source) &&
+        vetSnapshotFolder(conversation.cwd) === folder) return { session: rec.session };
+  }
+  return {};
+}
 
 // A dashboard action must still refer to the same record and foreground
 // program the user saw, including its flags, folder, and Continue setting.
@@ -2096,6 +2217,8 @@ const COMMANDS = {
   failed: { run: failed, quiet: true },
   list: { run: list },
   recovery: { run: recovery },
+  "worktree-create": { run: async (args) => json(await submitWorktree(args)) },
+  "worktree-status": { run: async (args) => json(await worktreeStatus(args)) },
   resume: { run: resume },
   "snapshot-save": { run: async ([name]) => json(await captureSnapshot(name)) },
   "snapshot-list": { run: () => json(listSnapshots()) },

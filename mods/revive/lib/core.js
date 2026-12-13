@@ -224,6 +224,12 @@ export const AGENTS = {
     apps: ["codex"],
     resume: (id, flags) => ["codex", "resume", ...flags, id],
     fork: (id, flags) => ["codex", "fork", ...flags, id],
+    worktreeFork: {
+      version: "0.177.3",
+      verifiedInHerdr: true, // See the isolated Herdr Core test in RECIPE.md.
+      argv: (fork, folder) => [...fork.slice(0, -1), "--cd", folder,
+        ...(fork.includes("--no-daemon") ? [] : ["--no-daemon"]), fork.at(-1)],
+    },
     end: claudeEnd,
     env: ["CODEX_HOME"],
     oneShot: codexOneShot,

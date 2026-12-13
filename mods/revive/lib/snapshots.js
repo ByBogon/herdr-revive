@@ -70,10 +70,10 @@ function validEntry(entry) {
 }
 
 const limit = 8 * 1024 * 1024;
-const stateDir = () => {
+const stateDir = (kind = "snapshots") => {
   const xdg = process.env.XDG_STATE_HOME;
   const base = snapshotFolder(xdg) ? xdg : join(homedir(), ".local", "state");
-  return resolve(base, "herdr-revive", "snapshots");
+  return resolve(base, "herdr-revive", kind);
 };
 const win = process.platform === "win32";
 const WIN_PRIVATE = `
@@ -150,8 +150,8 @@ function checkParents(dir) {
   }
 }
 
-function directory(create = false) {
-  const dir = stateDir();
+function directory(create = false, kind = "snapshots") {
+  const dir = stateDir(kind);
   if (!win) checkParents(dir);
   if (create) {
     if (win) {
@@ -188,6 +188,46 @@ function atomicWrite(dir, destination, contents, exclusive = false) {
   } finally {
     rmSync(temporary, { force: true });
   }
+}
+
+function worktreeJournalName(socket, address, previous) {
+  if (!terminalAddress(address)) throw new Error("Select a local source terminal.");
+  const key = previous ? [socket, address, previous] : [socket, address];
+  return createHash("sha256").update(JSON.stringify(key)).digest("hex") + ".json";
+}
+
+export function readWorktreeJournal(socket, address, id) {
+  let dir;
+  try {
+    dir = directory(false, "worktree-forks");
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+    return null;
+  }
+  // Each request has one exclusive successor slot. Older requests remain
+  // readable for retries, and updating one cannot overwrite its successor.
+  let latest = null;
+  while (true) {
+    const name = worktreeJournalName(socket, address, latest?.preview.id);
+    let record;
+    try {
+      record = JSON.parse(privateFile(join(dir, name)).toString());
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+      return id ? null : latest;
+    }
+    if (!uuid(record.preview?.id) || record.previous !== latest?.preview.id) {
+      throw new Error("Invalid worktree journal.");
+    }
+    if (record.preview.id === id) return record;
+    latest = record;
+  }
+}
+
+export function writeWorktreeJournal(socket, address, record, exclusive) {
+  const name = worktreeJournalName(socket, address, record.previous);
+  const dir = directory(true, "worktree-forks");
+  atomicWrite(dir, join(dir, name), JSON.stringify(record), exclusive);
 }
 
 function signingKey(dir, create = false) {
