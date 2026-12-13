@@ -36,9 +36,10 @@ function coreRecords() {
 export function nativeCodexLookup(vetFolder) {
   let rows;
   return (t, proc) => {
+    if (!process.getuid) return null;
     const fg = t.foreground;
     const started = Date.parse(proc?.since);
-    if (!process.getuid || !terminalAddress(t.address) || t.state !== "live" || t.keep !== true ||
+    if (!terminalAddress(t.address) || t.state !== "live" || t.keep !== true ||
         !Number.isSafeInteger(t.created_ms) || !Number.isFinite(started) || started + 1000 < t.created_ms ||
         agentKey(null, proc.argv) !== "codex" || isOneShot("codex", fg.argv)) return null;
     rows ??= coreRecords();
