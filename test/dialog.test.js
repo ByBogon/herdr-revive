@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { test } from "node:test";
+import { find, labels, mount } from "./helpers/dialog.js";
+
+register("./helpers/dialog-loader.js", import.meta.url);
+const { default: Revive } = await import("../mods/revive/main.js");
+
+const preview = {
+  id: "request", branch: "main", commit: "12345678", root: "/repo", suggestedBranch: "topic",
+  target: "/fork", folder: "/fork/src", changes: { staged: 1, unstaged: 0, untracked: 2 },
+};
+const rec = { agent: "codex", session: "first", cwd: "/repo", flags: [] };
+const entry = { address: "t1", state: "running", rec, worktree: preview };
+const item = { id: "one", name: "Example", count: 3, created: 0 };
+const snapshot = { ...item, entries: [rec, { ...rec, session: "second" }, { ...rec, session: "third" }] };
+
+async function list() {
+  const ui = mount(Revive, [entry]);
+  ui.click("snapshot-list");
+  await ui.settle([item]);
+  return ui;
+}
+
+async function detail(data = snapshot) {
+  const ui = await list();
+  ui.click("snapshot-one");
+  await ui.settle(data);
+  return ui;
+}
+
+test("check materializes snapshot and worktree panels without running the engine", async () => {
+  const { host, get, settle } = mount(Revive, []);
+  host.checking = true;
+  for (const id of ["revive-scroll", "snapshot-example", "snapshot-save", "confirm-example", "worktree-confirm"]) get(id);
+  await settle();
+  assert.deepEqual(host.calls, []);
+  assert.deepEqual(host.actions, []);
+});
+
+test("failed snapshot-show leaves the list usable and explains the failure", async () => {
+  const { click, settle, get } = await list();
+  click("snapshot-one");
+  await settle(new Error("unreadable"));
+  assert.match(labels(get("revive-snapshots-list")), /missing, damaged/);
+  assert.ok(get("snapshot-one").pointer);
+});
+
+test("restore reports requested, pending and failed rows and clears just the pending ticket", async () => {
+  const { click, settle, get, host, render } = await detail();
+  click("snapshot-restore");
+  assert.equal(get("snapshot-restore").pointer, false);
+  await settle(
+    { ...rec, token: "ticket" }, { argv: ["codex"], folder: rec.cwd, place: "tab" }, {},
+    { reason: "pending", pending: "older" }, new Error("unavailable"),
+  );
+  const rows = get("revive-snapshots-detail").items;
+  assert.match(labels(rows[0]), /Open requested.*unconfirmed/);
+  assert.match(labels(rows[1]), /still pending.*Clear pending request/);
+  assert.match(labels(rows[2]), /Failed.*verify/);
+  assert.equal(host.actions.length, 1);
+  click("snapshot-clear-1");
+  await settle({ status: "released" });
+  assert.deepEqual(host.calls.at(-1), ["snapshot-release", "codex", "second", "older"]);
+  assert.match(labels(render()), /Open requested.*Reservation cleared.*Failed/);
+  assert.equal(find(render(), "snapshot-clear-1"), undefined);
+});
+
+test("worktree submit guards repeated clicks, rechecks changed source and ends in review", async () => {
+  const { click, key, settle, get, view, cx, host, render } = mount(Revive, [entry]);
+  key("w");
+  const confirm = get("worktree-confirm");
+  view.worktreeView.branch.submit({}, cx);
+  confirm.click({}, cx);
+  key("escape");
+  assert.equal(get("worktree-back").pointer, false);
+  assert.equal(get("worktree-confirm").pointer, false);
+  const changed = { ...preview, commit: "87654321" };
+  await settle({ changed });
+  assert.equal(host.calls.length, 1);
+  assert.match(labels(render()), /87654321.*source changed/);
+  assert.ok(get("worktree-confirm").pointer);
+  click("worktree-confirm");
+  await settle({ ...changed, session: rec.session, argv: ["codex"] },
+    { session: "child", checkoutMatches: true, text: "Verified fork" });
+  assert.deepEqual(host.calls[1], ["worktree-create", "t1", JSON.stringify(changed), "topic"]);
+  assert.match(labels(get("revive-worktree-review")), /Verified fork/);
+  assert.equal(find(render(), "worktree-confirm"), undefined);
+  assert.ok(get("worktree-back").pointer);
+  confirm.click({}, cx);
+  await settle();
+  assert.equal(host.actions.length, 1);
+  assert.equal(host.calls.length, 3);
+});
+
+test("snapshot views ignore home shortcuts and typing r in the name field", async () => {
+  const ui = await list();
+  const inert = async (id, keys) => {
+    const count = ui.host.calls.length;
+    for (const key of keys) ui.key(key);
+    await ui.settle();
+    assert.ok(ui.get(id));
+    assert.equal(ui.host.calls.length, count);
+    assert.deepEqual(ui.host.actions, []);
+    assert.ok(!ui.host.closed);
+  };
+  const keys = ["f", "d", "t", "w", "enter"];
+  await inert("snapshot-one", keys);
+  ui.click("snapshot-new");
+  await inert("snapshot-save", [...keys, "r"]);
+  ui.key("escape");
+  await ui.settle([item]);
+  ui.click("snapshot-one");
+  await ui.settle(snapshot);
+  await inert("snapshot-restore", keys);
+  ui.view.entries = [{ ...entry, state: "interrupted" }];
+  await inert("snapshot-restore", ["enter"]);
+});

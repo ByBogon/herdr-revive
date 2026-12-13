@@ -263,7 +263,12 @@ export default class Revive extends View {
     this.handle.focus();
     this.update = updater({ shared, setShared, fetch, wait: (ms) => new Promise((done) => cx.timer.after(ms, () => done())) });
     // Under `herdr-app check`: draw, but run nothing (no engine, no refresh, no GitHub).
-    if (checking()) { this.loading = false; return; }
+    if (checking()) {
+      this.loading = false;
+      this.checkName = InputState.new({ placeholder: "Snapshot name" });
+      this.checkBranch = InputState.new({ placeholder: "New branch name" });
+      return;
+    }
     // An overlay may not take focus while it is still opening; ask again once it is up.
     cx.timer.after(120, () => this.handle.focus());
     this.load(cx, { setup: true });
@@ -1247,6 +1252,34 @@ export default class Revive extends View {
       .child(button(t, "install", this.busy ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
   }
 
+  // The host only materializes eager children during check. Build the other
+  // panels alongside home with local sample data and no engine requests.
+  checkPanels(t) {
+    const sample = Object.create(this);
+    const rec = { agent: "codex", session: "sample", cwd: "/project", flags: [] };
+    const snapshot = { id: "example", name: "Example", created: 0, entries: [rec] };
+    sample.entries = [{ address: "t1", rec }];
+    sample.snapshots = [{ ...snapshot, count: 1 }];
+    sample.snapshotView = "list";
+    const list = sample.snapshotPanel(t);
+    sample.snapshotView = "name";
+    sample.snapshotName = this.checkName;
+    const name = sample.snapshotPanel(t);
+    sample.snapshotView = "detail";
+    sample.snapshot = snapshot;
+    sample.deleteId = snapshot.id;
+    sample.snapshotResults = ["pending"];
+    sample.snapshotTokens = ["example"];
+    sample.worktreeView = {
+      branch: this.checkBranch,
+      preview: {
+        root: rec.cwd, branch: "main", commit: "12345678", target: "/fork", folder: "/fork",
+        changes: { staged: 1, unstaged: 0, untracked: 0 },
+      },
+    };
+    return [list, name, sample.snapshotPanel(t), sample.worktreePanel(t)];
+  }
+
   render(_cx) {
     const t = theme();
     if (this.worktreeView) return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
@@ -1286,6 +1319,7 @@ export default class Revive extends View {
       .when(Boolean(this.note), (el) => el.child(div().flex_none().mx(20).mb(12).px(10).py(8).rounded(8).text_size(11.5)
         .bg(alpha(this.note.level === "error" ? t.ansi1 : t.foreground, "14"))
         .text_color(this.note.level === "error" ? t.ansi1 : t.muted).child(this.note.text)))
-      .child(this.footer(t));
+      .child(this.footer(t))
+      .when(checking(), el => el.children(this.checkPanels(t)));
   }
 }
