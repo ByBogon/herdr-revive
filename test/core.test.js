@@ -516,7 +516,8 @@ test("the resume script hands the agent the greeting intact, quotes and all", PO
   const msg = "It's back: $HOME `id` \"quoted\"\nline two";
   const script = resumeScript({ agent: "claude", session: ID, cwd: null, flags: [] }, "/x/revive.mjs", { greeting: msg });
   const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, REVIVE_TTY: join(dir, "missing", "tty") };
-  const out = execFileSync("sh", ["-c", script], { encoding: "utf8", env });
+  // bash, as the rc block's shells are: dash, Ubuntu's sh, exits at the failed tty redirection.
+  const out = execFileSync("bash", ["-c", script], { encoding: "utf8", env });
   assert.match(plain(out), /with the post-reboot message/);
   assert.deepEqual(readFileSync(join(dir, "argv"), "utf8").split("\0").slice(0, -1), ["--resume", ID, msg]);
   // Without a greeting, nothing changes.
