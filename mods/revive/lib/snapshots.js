@@ -125,7 +125,7 @@ function privateWindowsPath(path, target = true) {
   } catch { return false; }
 }
 
-const privateMode = (path, st) => win ? privateWindowsPath(path) : st.uid === process.getuid() && !(st.mode & 0o077);
+export const privateMode = (path, st) => win ? privateWindowsPath(path) : st.uid === process.getuid() && !(st.mode & 0o077);
 function privateFile(path, max = limit) {
   const st = lstatSync(path);
   if (!st.isFile() || st.size > max || !privateMode(path, st)) throw new Error("Unsafe snapshot file.");
@@ -133,8 +133,9 @@ function privateFile(path, max = limit) {
 }
 
 // A private child can still be replaced from a writable parent. Sticky
-// directories such as /tmp protect entries owned by us or root.
-function checkParents(dir) {
+// directories such as /tmp protect entries owned by us or root. The reboot
+// messages file (lib/messages.js) is held to the same rules.
+export function checkParents(dir) {
   const parents = [];
   for (let p = dirname(dir); ; p = dirname(p)) {
     parents.push(p);
@@ -151,7 +152,10 @@ function checkParents(dir) {
 }
 
 function directory(create = false, kind = "snapshots") {
-  const dir = stateDir(kind);
+  return privateDirectory(stateDir(kind), create);
+}
+
+export function privateDirectory(dir, create) {
   if (!win) checkParents(dir);
   if (create) {
     if (win) {
@@ -173,7 +177,7 @@ function directory(create = false, kind = "snapshots") {
   return dir;
 }
 
-function atomicWrite(dir, destination, contents, exclusive = false) {
+export function atomicWrite(dir, destination, contents, exclusive = false) {
   const temporary = join(dir, `.${randomUUID()}.tmp`);
   try {
     if (win) {

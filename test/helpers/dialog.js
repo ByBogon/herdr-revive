@@ -58,12 +58,13 @@ export async function exec(_bin, [_script, ...args]) {
 }
 
 export function mount(Dialog, entries) {
-  host = { checking: true, calls: [], replies: [], actions: [], focuses: 0 };
+  host = { checking: true, calls: [], replies: [], actions: [], focuses: 0, holdTimers: false, timers: [] };
   const tasks = [];
   const cx = {
     notify() {}, stop_propagation() {},
     focus_handle: () => ({ focus() { host.focuses++; } }),
-    timer: { after: (_ms, fn) => fn() },
+    // A timer fires at once, unless the test holds timers to fire them itself.
+    timer: { after: (_ms, fn) => (host.holdTimers ? host.timers.push(fn) : fn()) },
     spawn: fn => tasks.push(fn),
   };
   const view = new Dialog();
@@ -97,3 +98,8 @@ export function find(node, id) {
 export function labels(node) {
   return typeof node === "string" ? node : node.items.map(labels).join(" ");
 }
+
+export const Textarea = Input;
+export const TextareaState = {
+  new: ({ value }) => ({ ...InputState.new(), text: value, set_auto_grow() {} }),
+};

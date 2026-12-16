@@ -136,6 +136,34 @@ latest release* when a newer release is out. To do it:
   - **States**. Pair a colored dot with a text label. Use `ansi2` for
     *Running*, `ansi3` for *Lost to a restart* and *Interrupted*, and
     `ansi1` for *Resume failed*.
+  - **Reboot messages** (`M`, or its entry in the footer), in place of the sessions; the
+    header's **Esc** becomes an outline **Back** with the `Esc` key, and the footer drops
+    its keys. Two sections, 20px in from the sides:
+    - **BEFORE A REBOOT**: *Typed into every agent running on this computer when you send
+      it, as if you had. Agents Herdr sees waiting on a question are skipped.* (12px `dim`); the message in a text
+      area (3 to 7 rows, 12.5px, on `background`, an 8px-radius `border` frame that turns
+      `accent` while it has the keyboard); under it, a *Reset to default* link when it
+      differs, and on the right a small solid **Send to all agents** with the `S` key. The
+      first click or `S` arms it (*Again to send*, for 4 seconds); the second sends
+      (*Sending…*); a held key doesn't count as the second press, and an edit to the
+      message disarms it. What goes out is the text as it read at the second press
+      (`broadcast --text`). The note, inside the page's scrolling area, says *Sent to 2
+      agents: api / 1, web / 2.* and, in `ansi1`, *Not sent to infra / 1 (Codex: …)* for
+      each the engine couldn't type into.
+    - **AFTER A REBOOT**, with the switch on the section's title row and a word before it
+      (*Off* in `dim`, *Sends after a reboot* in `foreground`): *Only on automatic resumes
+      after a machine reboot. Claude Code, Codex, Cursor and Antigravity CLI receive it
+      as the first prompt.* The message's text area is at 55% opacity while
+      the switch is off (still editable); *Reset to default* when it differs.
+    - Edits are saved 600ms after the last keystroke (`revive.mjs messages set`), and
+      before a send. Within the dialog, saves, the switch, a reset and a send run one
+      after another, so none undoes another's write; another dialog or a shell writing
+      the file at the same time isn't coordinated with. An edit stays unsaved until the
+      engine has it: a failed save says *Not saved: …*, and the switch, a reset or a send
+      stops rather than act on text the file doesn't hold. A reset that waited behind
+      other work is dropped if the message was typed in since. The page has a height of
+      its own, so it scrolls in a small window. While a text area has the keyboard, keys
+      go to it; `Esc` leaves it, and a second `Esc` goes back to the sessions.
   - **Agent tiles**: the agent's own icon from Herdr's program table (`knownAgents()`,
     looked up by the agent's key, then its program and report names): `svg(icon)` in
     its `color` when `tint`, else `image(icon)`, on its `tile` color at 18%, or on
@@ -153,7 +181,8 @@ latest release* when a newer release is out. To do it:
   approvals or the sandbox were left out, a second line in yellow: `  without
   --dangerously-skip-permissions (only a resume from the Revive dialog keeps it)`. When
   omp comes back with `--restore`, a line in yellow: `  and going on with its unfinished
-  turn (--restore): it may run its tools again`.
+  turn (--restore): it may run its tools again`. When the post-reboot message goes with
+  it, a dim line: `  with the post-reboot message`.
   Both are `printfLine` (`lib/core.js`): the texts are `printf` arguments, never its
   format. In PowerShell they are `psLine`: each text a single-quoted string, written
   with `[Console]::Out.WriteLine` while the console's output encoding is UTF-8 (so `↻`
@@ -166,6 +195,7 @@ latest release* when a newer release is out. To do it:
 | `mods/revive/main.js` | The dialog |
 | `mods/revive/lib/core.js` | Agents (the `AGENTS` table), flags, hook payloads, labels, states and the resume script: plain functions shared by the dialog and the engine |
 | `mods/revive/icons/*.svg` | The dialog's icons (logo, folder, fork, copy, alert, …): Lucide-style strokes in `currentColor` |
+| `mods/revive/lib/messages.js` | The reboot messages: their defaults, the file that keeps what was changed, and whether a resume comes after a reboot |
 | `mods/revive/lib/update.js` | Dialog only: the installed `VERSION` and the daily check for a newer release |
 | `mods/revive/lib/runtime.js` | Dialog only: engine execution and Windows-to-Linux path conversion in Herdr's WSL mode |
 | `mods/revive/lib/native.js` | Engine only. Match local Herdr Core resume records to running Codex sessions |
@@ -193,6 +223,8 @@ A session is remembered as labels on its herdr-core terminal:
 | `revive.since` | That program's start time (`ps -o lstart`; on Windows `Win32_Process.CreationDate`), so a new shell that got an old pid after a reboot is still new |
 | `revive.foreground` | Foreground PID and process start time, refreshed on each recorded start or adoption |
 | `revive.at` | When the session was first recorded (ms) |
+| `revive.started` | Time of the latest SessionStart hook (ms), including a manual restart of the same session |
+| `revive.boot` | When the machine booted (ms, `now - os.uptime()`), as of the session's last start, adoption or resume; tells a reboot from a core restart for the post-reboot message |
 | `revive.resumed` | When Revive last resumed it (ms); kept until a new session starts |
 | `revive.failed` | When a resume gave up within 15 seconds (ms) |
 | `revive.auto` | `off` turns automatic resume off for this terminal; kept across sessions |
@@ -536,6 +568,49 @@ Not checked yet: a real reboot with a Muse session open.
   sample data. Skip the engine, refresh timer and update check. Access
   `checking` through the `herdr` module so older versions without that
   export can still load the mod.
+- Reboot messages (`lib/messages.js`). The file keeps only what differs from the defaults,
+  so a better default in a later release still reaches someone who never edited it. Its
+  text goes to agents unattended, so it is held to the snapshot files' rules
+  (`privateMode`, `checkParents` in `lib/snapshots.js`): a plain file only the person can
+  read and write, in folders no one else can replace it from, and on Windows the same
+  ACL check. On POSIX it is opened without following a link and checked by its
+  descriptor. Anything else reads as no settings (the defaults, post-reboot message off).
+  A relative `XDG_STATE_HOME` or `REVIVE_MESSAGES` is ignored. It is written through a
+  fresh private temporary file and a rename.
+  Only automatic resumes through `check` can include the post-reboot message.
+  Manual **Resume** in the dialog always skips it. Before marking the resume,
+  `check` verifies that the switch is on,
+  the message isn't blank, and the machine rebooted since the session last ran. Every
+  SessionStart, adoption and resume writes the boot it ran in (`revive.boot`,
+  `now - os.uptime()`); a boot more than a minute later than that is another boot. So a
+  session resumed outside Revive after a reboot, then brought back by a core restart,
+  isn't greeted twice. It's an estimate: a clock correction of more than a minute reads
+  as a reboot, two boots less than a minute apart as one, and a resume outside Revive
+  whose agent runs no SessionStart keeps the older boot. If the uptime can't be read,
+  Revive clears the old boot label and skips the greeting on that resume.
+  The boot must also be newer than the first recording, latest SessionStart and
+  last resume. Without a boot label, Revive uses those timestamps alone.
+  A record with no timestamps never gets a message. The greeting goes on the resume's
+  command line as the first prompt, always in single quotes (zsh expands a bare `=word`
+  or a global alias) (`greet` in `AGENTS`: Claude Code, Codex and Cursor take it as a
+  positional prompt, Antigravity CLI as `--prompt-interactive`, checked against their
+  `--help`). That is the only way it is given: nothing is typed into a resumed session.
+  The other agents, a message starting with `-` (it would read as a flag), an omp
+  restore (no prompt there) and PowerShell (its quoting of a native command's arguments
+  differs between versions) resume without it.
+  `broadcast` types into each terminal on this computer whose foreground process is an
+  agent's own chat (`typingAgentKey`: not a word in another program's arguments such as
+  `vim claude`, not a status report alone, not a one-shot run such as `claude -p`, not a
+  subcommand that isn't the chat such as `codex login` or `claude mcp serve`). Just
+  before typing it looks at each terminal again and skips one whose agent process
+  changed; hc reads the foreground once more as it types, but a program that takes over
+  in between can still get the text, as it could from a person. It runs `hc send` without
+  `HC_TERMINAL_ID` (with it, the text arrives as an `<hc from=…>` note), puts the text
+  after `--` (a message may start with `-`), allows each send 20 seconds (the dialog's
+  engine call has 30 in all; an agent with a half-typed draft is reported as not
+  reached), and never uses `--force`: an agent Herdr sees waiting on a question is
+  refused rather than answered by the Enter. A prompt Herdr hasn't recognized yet
+  isn't covered.
 
 ### Windows
 
@@ -623,6 +698,8 @@ Not checked yet: a real reboot with a Muse session open.
 | `REVIVE_DEBUG=1` | The shell block says why it did or didn't resume, on stderr |
 | `REVIVE_HC` | The `hc` binary the engine and the shell block use (default: `hc` on PATH) |
 | `REVIVE_TTY` | The device the resume runs on, instead of the terminal's (for tests) |
+| `REVIVE_MESSAGES` | The reboot messages file, instead of `$XDG_STATE_HOME/herdr-revive/messages.json` (default `~/.local/state/herdr-revive/`; for tests) |
+| `REVIVE_BOOT_MS` | The machine's boot time, in ms, instead of `now - os.uptime()` (for tests) |
 | `REVIVE_SETTLE_MS` | How long Copilot CLI's `user_exit` waits before checking whether the terminal outlived it (default 1500) |
 | `REVIVE_PS` | Windows: the PowerShell the engine runs its queries with (default: `pwsh` if on PATH, else `powershell`) |
 | `REVIVE_PWSH_PROFILE`, `REVIVE_POWERSHELL_PROFILE` | Windows: the profile install writes for each PowerShell, instead of the one it names (for tests: a PowerShell finds Documents from Windows, not from `USERPROFILE`) |

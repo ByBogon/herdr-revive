@@ -1,6 +1,6 @@
 # Managing sessions
 
-[README](../README.md) · [Shortcuts](setup.md#keyboard-shortcuts) · [Recovery](#recovery-dashboard) · [Snapshots](#session-snapshots) · [Forks](#fork-a-conversation) · [Launch options](#what-comes-back) · [How it works](#how-it-works)
+[README](../README.md) · [Shortcuts](setup.md#keyboard-shortcuts) · [Recovery](#recovery-dashboard) · [Snapshots](#session-snapshots) · [Forks](#fork-a-conversation) · [Reboot messages](#reboot-messages) · [Launch options](#what-comes-back) · [How it works](#how-it-works)
 
 ## Automatic resume
 
@@ -139,6 +139,36 @@ reserve the destination, fix the permissions or path and open a fresh preview.
 After a verified fork, use **Fork into Worktree** again for a new request. Replaying
 a saved request returns its recorded outcome. Revive retains partial
 resources for inspection, including when the tab response was lost.
+
+## Reboot messages
+
+**Reboot messages** in the dialog (`M`, or its entry in the footer, with a dot while the
+post-reboot message is on) holds two messages, each with a default you can edit or reset:
+
+1. **Before a reboot.** **Send to all agents** (click it or press `S`, twice) types it into
+   every terminal on this computer whose foreground program is an agent's chat, as if you
+   had typed it, whether Revive remembers that session or not. One-shot runs such as
+   `claude -p` and subcommands such as `codex login` are left alone. Revive also skips
+   Claude Code, Codex, Cursor, Copilot and Droid launches with unrecognized leading options. An agent in the
+   middle of a turn gets it queued; one Herdr sees waiting on a question is skipped and
+   listed, so the Enter doesn't answer it. What goes out is the text as it read when you
+   confirmed.
+   The default asks agents to move what should survive out of /tmp and to be ready to
+   restart their background processes.
+2. **After a reboot (off by default).** When enabled, Revive sends this message only
+   when it automatically resumes a session after the machine reboots. A core restart
+   alone never triggers it. Choosing **Resume** in the dialog always skips the message,
+   even after a reboot. Claude Code, Codex, Cursor and Antigravity CLI receive it as
+   the first prompt.
+   The other agents, an omp **Continue**, PowerShell and a message starting with `-`
+   resume without it. Telling a reboot from a core restart is an estimate from the
+   machine's uptime, so a large clock correction can read as a reboot.
+
+What you change is kept in `$XDG_STATE_HOME/herdr-revive/messages.json` (by default
+`~/.local/state/herdr-revive/`), and only what differs from the defaults. The file must be
+readable and writable by you alone, in folders only you (or root) can change, or it is
+ignored. `uninstall` leaves it; delete it to forget your messages. The same from a
+shell: `revive.mjs messages`, `revive.mjs messages set --post-on on`, `revive.mjs broadcast`.
 
 ## What comes back
 
