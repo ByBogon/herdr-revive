@@ -585,8 +585,10 @@ Not checked yet: a real reboot with a Muse session open.
   as a reboot, two boots less than a minute apart as one, and a resume outside Revive
   whose agent runs no SessionStart keeps the older boot. If the uptime can't be read,
   no boot is recorded and nothing counts as a reboot; recording and resuming go on.
-  A record from before `revive.boot` falls back to the boot being after both its `at` and
-  its last `resumed`; a record with neither never gets it. It goes on the resume's
+  The boot must also be newer than the recorded start and last resume, since an
+  unavailable uptime can leave an old boot label in place. Without a boot label,
+  Revive uses those timestamps alone. A record with no timestamps never gets a
+  message. It goes on the resume's
   command line as the first prompt, always in single quotes (zsh expands a bare `=word`
   or a global alias) (`greet` in `AGENTS`: Claude Code, Codex and Cursor take it as a
   positional prompt, Antigravity CLI as `--prompt-interactive`, checked against their

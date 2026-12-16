@@ -344,6 +344,60 @@ test("reboot messages open from home and leave snapshot shortcuts alone", async 
   assert.equal(host.closed, undefined);
 });
 
+test("opening messages before or after the footer load uses the same visible text", async () => {
+  for (const loaded of [true, false]) {
+    const { key, get, settle, host, view, cx } = mount(Revive, [entry]);
+    const saved = { pre: "Save", post: "Resume", postOn: true };
+    view.loadMessages(cx);
+    if (loaded) await settle(saved);
+    key("m");
+    if (!loaded) {
+      assert.equal(get("send-pre").pointer, false);
+      key("s");
+      key("s");
+      await settle(saved);
+    }
+    assert.equal(view.areas.pre.value(), saved.pre);
+    assert.equal(view.areas.post.value(), saved.post);
+    assert.equal(get("send-pre").pointer, true);
+    assert.deepEqual(host.calls, [["messages"]]);
+  }
+});
+
+test("a toggle refreshes external edits and requires confirmation of the new text", async () => {
+  const { key, click, settle, host, view } = mount(Revive, [entry]);
+  key("m");
+  await settle({ pre: "A", post: "Resume", postOn: false });
+  host.holdTimers = true;
+  key("s");
+  click("post-on");
+  await settle({ pre: "B", post: "Resume", postOn: true });
+  assert.equal(view.areas.pre.value(), "B");
+  assert.equal(view.confirmSend, false);
+  key("s");
+  assert.equal(view.confirmSend, true);
+  key("s");
+  await settle({ sent: [], failed: [] });
+  assert.deepEqual(host.calls.slice(2), [["broadcast", "--text", "B"]]);
+});
+
+test("reset invalidates confirmation immediately and when the new text arrives", async () => {
+  const { key, click, settle, host, view } = mount(Revive, [entry]);
+  key("m");
+  const saved = { pre: "A", post: "Resume", postOn: false, defaults: { pre: "Default", post: "Resume" } };
+  await settle(saved);
+  host.holdTimers = true;
+  key("s");
+  click("reset-pre");
+  assert.equal(view.confirmSend, false);
+  key("s");
+  await settle({ ...saved, pre: "Default" });
+  assert.equal(view.areas.pre.value(), "Default");
+  key("s");
+  assert.equal(view.confirmSend, true);
+  assert.deepEqual(host.calls.slice(1), [["messages", "set", "--reset", "pre"]]);
+});
+
 test("Send to all agents sends on the second press, after saving what was just typed", async () => {
   const { click, key, settle, host, view, cx } = mount(Revive, [entry]);
   key("m");

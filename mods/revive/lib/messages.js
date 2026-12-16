@@ -5,11 +5,10 @@
 // The file holds only what differs from the defaults, so a later release's
 // better default still reaches someone who never edited it.
 
-import { randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { checkParents, privateMode } from "./snapshots.js";
+import { atomicWrite, checkParents, privateDirectory, privateMode } from "./snapshots.js";
 
 export const DEFAULTS = Object.freeze({
   pre: "This machine is about to be rebooted. Move files which should survive out of /tmp, and be ready to restore background processes.",
@@ -49,7 +48,8 @@ function stored(file) {
       text = readFileSync(file, "utf8");
     } else {
       checkParents(file);
-      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      // A FIFO must not stall shell startup before we can check the descriptor.
+      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const st = fstatSync(fd);
         if (!st.isFile() || !privateMode(file, st)) return {};
@@ -79,21 +79,14 @@ export function writeMessages(file, change = {}) {
   const out = {};
   for (const k of ["pre", "post"]) if (next[k] !== DEFAULTS[k]) out[k] = next[k];
   if (next.postOn) out.postOn = true;
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  if (!win) {
-    try { checkParents(file); }
-    catch { throw new Error(`${dirname(file)} or a folder above it can be changed by others.`); }
+  const dir = dirname(file);
+  if (win) privateDirectory(dir, true);
+  else {
+    checkParents(file);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    checkParents(file);
   }
-  // A fresh name, created only if it doesn't exist and readable by this user
-  // alone; the rename replaces the file (never writes through a link there).
-  const tmp = `${file}.${randomBytes(8).toString("hex")}.tmp`;
-  try {
-    writeFileSync(tmp, JSON.stringify(out, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-    renameSync(tmp, file);
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
-  }
+  atomicWrite(dir, file, JSON.stringify(out, null, 2) + "\n");
   return next;
 }
 
@@ -123,16 +116,16 @@ export const BOOT_SLACK_MS = 60_000;
  * Whether the machine rebooted since the session last ran. A record keeps the
  * boot it was written in (`boot`, set by every SessionStart, adoption and
  * resume), so a session resumed outside Revive after a reboot, then brought
- * back by a core restart, isn't taken for a reboot again. A record from
- * before `boot` existed falls back to its SessionStart (`at`) and last resume
- * (`resumed`): the boot is newer than both. A record with no time never counts.
+ * back by a core restart, isn't taken for a reboot again. If uptime was
+ * unavailable at the last resume, the boot label may be stale. Always check
+ * the latest start or resume as well.
  */
 export function rebooted(rec, bootMs) {
   if (!Number.isFinite(bootMs)) return false;
   const boot = Number(rec?.boot) || 0;
-  if (boot > 0) return bootMs - boot > BOOT_SLACK_MS;
   const last = Math.max(Number(rec?.at) || 0, Number(rec?.resumed) || 0);
-  return last > 0 && bootMs > last;
+  if (bootMs <= last) return false;
+  return boot > 0 ? bootMs - boot > BOOT_SLACK_MS : last > 0;
 }
 
 /** The message a resumed session gets, or null: turned on, not empty, and after a reboot. */

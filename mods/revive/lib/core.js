@@ -702,8 +702,8 @@ export function typingAgentKey(argv = []) {
   if (!key || isOneShot(key, words)) return null;
   // Cursor's own install runs `node …/cursor-agent/…/index.js`; any folder named cursor isn't enough.
   if (key === "cursor" && interpreted && !dirsOf(words[1]).some((d) => /^cursor-agent$/i.test(d))) return null;
-  const sub = NOT_CHAT[key] && firstWord(key, words.slice(argsStart(key, words)));
-  return sub && NOT_CHAT[key].includes(sub) ? null : key;
+  if (NOT_CHAT[key] && !chatLaunch(key, words.slice(interpreted ? 2 : 1))) return null;
+  return key;
 }
 
 /**
@@ -717,20 +717,38 @@ const NOT_CHAT = {
     "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill", "ultrareview", "update", "upgrade"],
   codex: ["agents", "exec", "e", "review", "login", "logout", "mcp", "mcp-server", "plugin", "app-server", "remote-control", "app",
     "completion", "update", "doctor", "sandbox", "debug", "archive", "delete", "migrate-rollouts", "migrate-nfs-db", "unarchive",
-    "exec-server", "features", "help", "apply", "a"],
+    "exec-server", "features", "help", "apply", "a", "queue", "cloud", "proto"],
   cursor: ["install-shell-integration", "uninstall-shell-integration", "login", "disable", "logout", "mcp", "status", "whoami",
     "models", "about", "update", "create-chat", "generate-rule", "rule", "prompts", "ls", "help"],
 };
 
-/** The first word after an agent's flags: its subcommand, if it has one. Codex's value flags take the next word. */
-function firstWord(key, args) {
+// Unknown options may hide a subcommand behind their value. Skip those
+// launches instead of typing into a server or a login prompt.
+const CHAT_VALUES = {
+  claude: new Set(["--model", "--agent", "--permission-mode", "--effort", "--settings", "--session-id",
+    "--system-prompt", "--append-system-prompt", "--name", "-n", "--resume", "-r"]),
+  cursor: new Set(["--model", "--mode", "--sandbox", "--workspace", "--api-key", "--resume"]),
+  codex: CODEX_VALUE_FLAGS,
+};
+const CHAT_SWITCHES = {
+  claude: new Set(["-c", "--continue", "--fork-session", "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions", "--verbose", "--bare", "--chrome", "--no-chrome"]),
+  cursor: new Set(["-f", "--force", "--yolo", "--plan", "--continue", "--trust"]),
+  codex: CODEX_SWITCHES,
+};
+
+function chatLaunch(key, args) {
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
-    if (word === "--") return null;
-    if (key === "codex" && CODEX_VALUE_FLAGS.has(word)) { i++; continue; }
-    if (!word.startsWith("-")) return word;
+    if (word === "--") return true;
+    if (!word.startsWith("-")) return !NOT_CHAT[key].includes(word);
+    if (CHAT_SWITCHES[key].has(word)) continue;
+    const [flag] = word.split("=", 1);
+    if (!CHAT_VALUES[key].has(flag)) return false;
+    const value = flag === word ? args[++i] : word.slice(flag.length + 1);
+    if (!value || value.startsWith("-")) return false;
   }
-  return null;
+  return true;
 }
 
 /** Whether the agent can go on with an interrupted turn when it resumes (omp's --restore). */

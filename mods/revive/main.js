@@ -277,6 +277,7 @@ export default class Revive extends View {
     // The reboot messages page (`M`): what the engine keeps, its text areas, edits not yet saved.
     this.page = "sessions";
     this.msgs = null;
+    this.loadingMessages = false;
     this.areas = {};
     this.pending = {};
     this.saveChain = Promise.resolve();
@@ -299,10 +300,7 @@ export default class Revive extends View {
     cx.timer.after(120, () => this.handle.focus());
     this.load(cx, { setup: true });
     // For the footer's dot: whether the post-reboot message is on.
-    cx.spawn(async (cx) => {
-      const r = await engine(["messages"]);
-      if (r.ok && !this.msgs) { try { this.msgs = JSON.parse(r.out); cx.notify(); } catch { /* the page asks again */ } }
-    });
+    this.loadMessages(cx);
     cx.timer.every(REFRESH_MS, (cx) => this.load(cx));
     cx.spawn(async (cx) => { await this.update.check(); cx.notify(); });
     cx.spawn(async (cx) => { await this.loadPrograms(); cx.notify(); });
@@ -741,16 +739,25 @@ export default class Revive extends View {
   openMessages(cx) {
     this.page = "messages";
     this.note = null;
+    if (!checking()) this.loadMessages(cx);
     cx.notify();
-    if (checking()) return;
+  }
+
+  // Share the footer's in-flight request with the page, even across a close and reopen.
+  loadMessages(cx) {
     if (this.msgs) { this.makeAreas(); return; }
+    if (this.loadingMessages) return;
+    this.loadingMessages = true;
     cx.spawn(async (cx) => {
       const r = await engine(["messages"]);
-      if (!r.ok) this.note = { level: "error", text: r.error };
-      else {
-        // Another open of the page may have loaded them first: keep those, and what was typed there.
-        try { if (!this.msgs) { this.msgs = JSON.parse(r.out); this.makeAreas(); } }
-        catch { this.note = { level: "error", text: "revive.mjs answered something that isn't JSON." }; }
+      this.loadingMessages = false;
+      if (r.ok) {
+        try { this.msgs = JSON.parse(r.out); }
+        catch { /* A failed footer load can be retried when the page opens. */ }
+      }
+      if (this.page === "messages") {
+        if (this.msgs) this.makeAreas();
+        else this.note = { level: "error", text: r.error || "revive.mjs answered something that isn't JSON." };
       }
       cx.notify();
     });
@@ -818,7 +825,7 @@ export default class Revive extends View {
    * toggle, a reset. Not if the edits before it couldn't be saved: the
    * person would see text the file doesn't hold.
    */
-  changeMessages(args, cx, after = null, stale = () => false) {
+  changeMessages(args, cx, stale = () => false) {
     this.note = null;
     cx.spawn(async (cx) => {
       const r = await this.queue(async () => {
@@ -835,8 +842,12 @@ export default class Revive extends View {
           const next = JSON.parse(r.out);
           // Typed while this ran: the text area has it, the next save writes it.
           for (const k of ["pre", "post"]) if (this.pending[k]) next[k] = this.msgs[k];
+          if (next.pre !== this.msgs.pre) this.confirmSend = false;
           this.msgs = next;
-          after?.();
+          // A CLI edit can change either field between the load and a toggle or reset.
+          for (const k of ["pre", "post"]) {
+            if (this.areas[k].value() !== next[k]) this.areas[k].set_value(next[k]);
+          }
         } catch { this.note = { level: "error", text: "revive.mjs answered something that isn't JSON." }; }
       }
       cx.notify();
@@ -845,13 +856,15 @@ export default class Revive extends View {
 
   /** A reset that waited behind other work is dropped if the person typed in that message since. */
   resetMessage(k, cx) {
+    if (k === "pre") this.confirmSend = false;
     const rev = this.revs[k] ?? 0;
-    this.changeMessages(["--reset", k], cx, () => this.areas[k]?.set_value(this.msgs[k]), () => (this.revs[k] ?? 0) !== rev);
+    this.changeMessages(["--reset", k], cx, () => (this.revs[k] ?? 0) !== rev);
   }
 
   /** The first click (or S) arms Send; the second, within CONFIRM_MS, types the message into every running agent. */
   sendPre(cx) {
-    if (this.busy || !this.msgs?.pre?.trim()) return;
+    const text = this.areas.pre?.value();
+    if (this.busy || !text?.trim() || text !== this.msgs?.pre) return;
     if (!this.confirmSend) {
       this.confirmSend = true;
       const gen = ++this.confirmGen;
@@ -861,7 +874,6 @@ export default class Revive extends View {
     }
     this.confirmSend = false;
     // The message as it reads now, when the person confirms: what goes out, whatever is typed after.
-    const text = this.msgs.pre;
     this.action = "broadcast";
     this.note = null;
     cx.notify();
@@ -1532,7 +1544,8 @@ export default class Revive extends View {
     const m = this.msgs;
     const differs = (k) => Boolean(m) && m[k] !== m.defaults?.[k];
     const resetLink = (k) => link(t, `reset-${k}`, "Reset to default", (_e, cx) => this.resetMessage(k, cx));
-    const empty = !m?.pre?.trim();
+    const text = this.areas.pre?.value();
+    const canSend = text?.trim() && text === m?.pre;
     const label = this.action === "broadcast" ? "Sending…" : this.confirmSend ? "Again to send" : "Send to all agents";
     // A height of its own, as the other panels have: two tall text areas and
     // a long list of agents not reached can outgrow the window. The note (what
@@ -1545,7 +1558,7 @@ export default class Revive extends View {
       .child(h_flex().mt(10).gap(12).items_center()
         .when(differs("pre"), (el) => el.child(resetLink("pre")))
         .child(div().flex_1())
-        .child(button(t, "send-pre", label, (_e, cx) => this.sendPre(cx), { kind: "solid", small: true, hint: "S", disabled: this.busy || empty || !m })))
+        .child(button(t, "send-pre", label, (_e, cx) => this.sendPre(cx), { kind: "solid", small: true, hint: "S", disabled: this.busy || !canSend })))
       // The switch turns the whole section on, so it sits on the section's title, as Auto does on a session's row.
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().child(section(t, "AFTER A REBOOT")))

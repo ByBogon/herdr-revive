@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, symlin
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS, BOOT_SLACK_MS, bootTime, messagesFile, readMessages, writeMessages, rebooted, greeting } from "../mods/revive/lib/messages.js";
-import { POSIX_HARNESS, WINDOWS } from "./helpers/platform.js";
+import { POSIX_HARNESS, WINDOWS, WINDOWS_ONLY } from "./helpers/platform.js";
 
 // A folder only this user can change: the file is read only from one. On
 // Windows the runner's TEMP can be shared, so, as the snapshot tests do, it is
@@ -51,6 +51,23 @@ test("only a plain file only this user can read and write is read", POSIX_HARNES
   chmodSync(open, 0o777);
   assert.equal(readMessages(join(open, "messages.json")).postOn, false);
   assert.throws(() => writeMessages(join(open, "messages.json"), { postOn: true }));
+});
+
+test("a FIFO without a writer returns defaults without blocking shell startup", POSIX_HARNESS, () => {
+  const file = join(dir(), "messages.json");
+  execFileSync("mkfifo", [file]);
+  const out = execFileSync(process.execPath, ["mods/revive/revive.mjs", "messages"], {
+    env: { ...process.env, REVIVE_MESSAGES: file }, encoding: "utf8", timeout: 3000,
+  });
+  assert.deepEqual(JSON.parse(out), { ...DEFAULTS, postOn: false, defaults: DEFAULTS });
+});
+
+test("Windows refuses to save messages with shared inherited access", WINDOWS_ONLY, () => {
+  const d = dir();
+  execFileSync(join(process.env.SystemRoot, "System32", "icacls.exe"), [d, "/grant", "*S-1-1-0:(OI)(CI)R"]);
+  const file = join(d, "state", "messages.json");
+  assert.throws(() => writeMessages(file, { pre: "Private" }), /private|unsafe/i);
+  assert.equal(existsSync(file), false);
 });
 
 test("the file is written private to this user, and leaves no temporary file behind", POSIX_HARNESS, () => {
@@ -102,6 +119,14 @@ test("the boot time, or null when the uptime can't be read, which is never a reb
   assert.equal(refused, null);
   assert.equal(rebooted({ boot: 1000, at: 1000 }, refused), false);
   assert.equal(greeting({ post: "Back.", postOn: true }, { at: 1000 }, refused), null);
+});
+
+test("a resume with unavailable uptime supersedes a stale boot label on a core restart", () => {
+  const rec = { boot: 1_000_000, at: 1_100_000, resumed: 2_200_000 };
+  const on = { post: "Back.", postOn: true };
+  assert.equal(greeting(on, rec, 2_000_000), null);
+  assert.equal(greeting(on, rec, 3_000_000), "Back.");
+  assert.equal(rebooted({ boot: 1_000_000, at: 2_200_000 }, 2_000_000), false);
 });
 
 test("without boot, a reboot is a boot newer than both the record and its last resume", () => {

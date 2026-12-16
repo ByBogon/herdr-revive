@@ -565,8 +565,20 @@ test("only an agent's own interactive process is typed into", () => {
   assert.equal(typingAgentKey([]), null);
 });
 
+test("broadcast skips option values before subcommands and rejects ambiguous launches", () => {
+  for (const argv of [
+    ["claude", "--permission-mode", "plan", "--model=sonnet", "mcp", "serve"],
+    ["claude", "--unknown", "value", "auth", "login"],
+    ["claude", "--model"],
+    ["cursor-agent", "--force", "--mode", "plan", "login"],
+    ["cursor-agent", "--unknown", "value", "mcp", "list"],
+    ["codex", "--unknown", "value", "app-server"],
+  ]) assert.equal(typingAgentKey(argv), null, argv.join(" "));
+  assert.equal(typingAgentKey(["claude", "--model", "sonnet", "--resume", ID]), "claude");
+  assert.equal(typingAgentKey(["cursor-agent", "--model=auto", "--resume", ID]), "cursor");
+});
+
 test("a resume notes the boot it ran in", () => {
   assert.ok(resumedArgs({ pid: 1, since: "s", now: 2, boot: 7 }).includes("revive.boot=7"));
   assert.ok(!resumedArgs({ pid: 1, since: "s", now: 2 }).some((a) => a.startsWith("revive.boot")));
 });
-

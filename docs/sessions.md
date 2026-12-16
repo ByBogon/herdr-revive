@@ -148,7 +148,8 @@ post-reboot message is on) holds two messages, each with a default you can edit 
 1. **Before a reboot.** **Send to all agents** (click it or press `S`, twice) types it into
    every terminal on this computer whose foreground program is an agent's chat, as if you
    had typed it, whether Revive remembers that session or not. One-shot runs such as
-   `claude -p` and subcommands such as `codex login` are left alone. An agent in the
+   `claude -p` and subcommands such as `codex login` are left alone. Revive also skips
+   Claude Code, Codex and Cursor launches with unrecognized leading options. An agent in the
    middle of a turn gets it queued; one Herdr sees waiting on a question is skipped and
    listed, so the Enter doesn't answer it. What goes out is the text as it read when you
    confirmed.

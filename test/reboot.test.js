@@ -81,7 +81,7 @@ test("messages shows the defaults, and set keeps a change", POSIX_HARNESS, () =>
 
 test("broadcast types the pre-reboot message into every running agent, never as a note, and says which it couldn't", POSIX_HARNESS, () => {
   const w = world([
-    agentTerminal("t1", ["claude", "--resume", ID]),
+    agentTerminal("t1", ["claude", "--model", "sonnet", "--resume", ID]),
     agentTerminal("t2", ["/bin/zsh", "-l"]),
     agentTerminal("t3", ["codex"], { blocked: true }),
     agentTerminal("t4", ["codex", "resume", ID]),
@@ -91,6 +91,8 @@ test("broadcast types the pre-reboot message into every running agent, never as 
     agentTerminal("m1/t8", ["claude", "--resume", ID]),
     agentTerminal("t10", ["codex", "login"]),
     agentTerminal("t11", ["claude", "mcp", "serve"]),
+    agentTerminal("t13", ["claude", "--model", "sonnet", "mcp", "serve"]),
+    agentTerminal("t14", ["cursor-agent", "--model", "auto", "mcp", "list"]),
     agentTerminal("t12", ["claude", "--resume", ID], { flipTo: { foreground: { pid: 4242, argv: ["/bin/zsh", "-l"] } } }),
   ]);
   const r = w.run(["broadcast"], { HC_TERMINAL_ID: "t9" });

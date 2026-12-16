@@ -152,7 +152,10 @@ export function checkParents(dir) {
 }
 
 function directory(create = false, kind = "snapshots") {
-  const dir = stateDir(kind);
+  return privateDirectory(stateDir(kind), create);
+}
+
+export function privateDirectory(dir, create) {
   if (!win) checkParents(dir);
   if (create) {
     if (win) {
@@ -174,7 +177,7 @@ function directory(create = false, kind = "snapshots") {
   return dir;
 }
 
-function atomicWrite(dir, destination, contents, exclusive = false) {
+export function atomicWrite(dir, destination, contents, exclusive = false) {
   const temporary = join(dir, `.${randomUUID()}.tmp`);
   try {
     if (win) {
