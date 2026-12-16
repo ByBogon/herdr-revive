@@ -149,16 +149,17 @@ post-reboot message is on) holds two messages, each with a default you can edit 
    every terminal on this computer whose foreground program is an agent's chat, as if you
    had typed it, whether Revive remembers that session or not. One-shot runs such as
    `claude -p` and subcommands such as `codex login` are left alone. Revive also skips
-   Claude Code, Codex and Cursor launches with unrecognized leading options. An agent in the
+   Claude Code, Codex, Cursor, Copilot and Droid launches with unrecognized leading options. An agent in the
    middle of a turn gets it queued; one Herdr sees waiting on a question is skipped and
    listed, so the Enter doesn't answer it. What goes out is the text as it read when you
    confirmed.
    The default asks agents to move what should survive out of /tmp and to be ready to
    restart their background processes.
-2. **After a reboot (off by default).** With its switch on, each session Revive resumes
-   after the machine rebooted gets this message. Not after a core restart, nor on a resume
-   from the dialog: then /tmp and the background processes are still there. It goes as
-   the resume's first prompt, so only to Claude Code, Codex, Cursor and Antigravity CLI.
+2. **After a reboot (off by default).** When enabled, Revive sends this message only
+   when it automatically resumes a session after the machine reboots. A core restart
+   alone never triggers it. Choosing **Resume** in the dialog always skips the message,
+   even after a reboot. Claude Code, Codex, Cursor and Antigravity CLI receive it as
+   the first prompt.
    The other agents, an omp **Continue**, PowerShell and a message starting with `-`
    resume without it. Telling a reboot from a core restart is an estimate from the
    machine's uptime, so a large clock correction can read as a reboot.

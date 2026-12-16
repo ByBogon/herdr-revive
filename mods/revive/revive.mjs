@@ -309,12 +309,13 @@ async function hook(args = []) {
     // session from the folder it started in, which its transcript keeps. A new
     // session has no transcript yet, and there the payload's folder is its start;
     // a known one whose transcript can't be read keeps the folder on record.
-    const started = key !== "claude" ? null
+    const startFolder = key !== "claude" ? null
       : claudeStartFolder({ dirs: agentDirs(process.env), session, cwd: payload.cwd || null }).cwd || (same ? rec.cwd : null);
+    const now = Date.now();
     await label(t, recordArgs({
       agent: key,
       session,
-      cwd: started || payload.cwd || terminal.foreground?.cwd || terminal.cwd || "",
+      cwd: startFolder || payload.cwd || terminal.foreground?.cwd || terminal.cwd || "",
       flags: JSON.stringify(flags),
       env: null,
       needs: needs.length ? JSON.stringify(needs) : null,
@@ -322,10 +323,11 @@ async function hook(args = []) {
       transcript: EXTENSION_AGENTS.includes(key) && payload.transcript && isAbsolute(String(payload.transcript)) ? payload.transcript : null,
       shell: terminal.pid ?? "",
       since: table.get(terminal.pid)?.since ?? null,
-      at: same ? rec.at ?? Date.now() : Date.now(),
-      // Every start, the same session's too: a session resumed outside Revive
-      // after a reboot belongs to this boot (lib/messages.js rebooted).
-      ...bootLabel(),
+      at: same ? rec.at ?? now : now,
+      // A manual restart outside Revive may keep both at and resumed unchanged.
+      // Remember this start even when uptime is unavailable.
+      started: now,
+      boot: bootTime(),
       foreground: foregroundStamp(terminal.foreground?.pid, table.get(target)?.since),
       ended: null,
       failed: null,
@@ -641,12 +643,6 @@ async function check(args) {
 }
 
 // ── reboot messages ─────────────────────────────────────────────────────────
-
-/** `revive.boot` for a record: the boot it was written in, or nothing when the boot time can't be read. */
-const bootLabel = () => {
-  const boot = bootTime();
-  return boot ? { boot } : {};
-};
 
 /**
  * `hc send` from inside a herdr terminal (the dialog's) delivers the text as
@@ -1476,6 +1472,7 @@ function adoption(t, procs) {
       shell: t.pid ?? "",
       since: procs.get(t.pid)?.since ?? null,
       at: Date.now(),
+      started: null,
       foreground: foregroundStamp(t.foreground.pid, procs.get(t.foreground.pid)?.since),
       ended: null,
       failed: null,
@@ -1506,7 +1503,7 @@ async function adoptRunning({ only = null, dry = false } = {}) {
       address: t.address,
       where: t.labels?.where ?? null,
       ...plan,
-      args: plan.fields ? recordArgs({ ...plan.fields, ...bootLabel() }, t.labels) : [],
+      args: plan.fields ? recordArgs({ ...plan.fields, boot: bootTime() }, t.labels) : [],
     });
   }
   const taken = new Set(all.map((t) => readRecord(t.labels)?.session).filter(Boolean));

@@ -806,7 +806,11 @@ export default class Revive extends View {
     if (!keys.length) return { ok: true };
     for (const k of keys) this.pending[k] = false;
     const r = await engine(["messages", "set", ...keys.flatMap((k) => [`--${k}`, this.msgs[k]])]);
-    if (!r.ok) for (const k of keys) this.pending[k] = true;
+    if (!r.ok) {
+      for (const k of keys) this.pending[k] = true;
+      return { ...r, saveError: true };
+    }
+    if (this.note?.source === "save") this.note = null;
     return r;
   }
 
@@ -815,7 +819,7 @@ export default class Revive extends View {
   saveMessages(cx) {
     cx.spawn(async (cx) => {
       const r = await this.flush();
-      if (!r.ok) this.note = { level: "error", text: `Not saved: ${r.error}` };
+      if (!r.ok) this.note = { level: "error", source: "save", text: `Not saved: ${r.error}` };
       cx.notify();
     });
   }
@@ -836,7 +840,7 @@ export default class Revive extends View {
         return engine(["messages", "set", ...args]);
       });
       if (r.skipped) { cx.notify(); return; }
-      if (!r.ok) this.note = { level: "error", text: r.error };
+      if (!r.ok) this.note = { level: "error", source: r.saveError ? "save" : "settings", text: r.error };
       else {
         try {
           const next = JSON.parse(r.out);
@@ -1564,7 +1568,7 @@ export default class Revive extends View {
         .child(div().flex_1().child(section(t, "AFTER A REBOOT")))
         .child(div().mt(10).text_size(11.5).text_color(m?.postOn ? t.foreground : t.dim).child(m?.postOn ? "Sends after a reboot" : "Off"))
         .child(div().mt(10).child(toggle(t, "post-on", Boolean(m?.postOn), (_e, cx) => { if (m) this.changeMessages(["--post-on", m.postOn ? "off" : "on"], cx); }))))
-      .child(hint(t, "The first prompt of each session Revive brings back after the machine reboots, for Claude Code, Codex, Cursor and Antigravity CLI. Not after a core restart."))
+      .child(hint(t, "Only on automatic resumes after a machine reboot. Claude Code, Codex, Cursor and Antigravity CLI receive it as the first prompt."))
       .child(div().mt(10).child(this.messageBox(t, "post", !m?.postOn)))
       .when(differs("post"), (el) => el.child(h_flex().mt(10).child(resetLink("post"))))
       .when(Boolean(this.note), (el) => el.child(div().flex_none().mt(14).px(10).py(8).rounded(8).text_size(11.5)

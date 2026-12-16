@@ -437,6 +437,35 @@ test("a save that fails keeps the edit pending and stops the toggle", async () =
   assert.equal(view.msgs.postOn, true);
 });
 
+test("a successful timer retry clears the failed toggle save but preserves send reports", async () => {
+  const { click, key, render, settle, host, view, cx } = mount(Revive, [entry]);
+  const saved = { pre: "Save", post: "Resume", postOn: false };
+  key("m");
+  await settle(saved);
+  host.holdTimers = true;
+  view.areas.post.set_value("Back.");
+  view.areas.post.change({}, cx);
+  click("post-on");
+  await settle(new Error("disk full"));
+  assert.match(labels(render()), /Not saved: disk full/);
+  assert.equal(view.pending.post, true);
+  host.timers.shift()();
+  await settle({ ...saved, post: "Back." });
+  assert.equal(view.pending.post, false);
+  assert.equal(view.msgs.postOn, false);
+  assert.doesNotMatch(labels(render()), /Not saved/);
+  assert.deepEqual(host.calls.slice(1), Array(2).fill(["messages", "set", "--post", "Back."]));
+
+  key("s");
+  key("s");
+  await settle({ sent: [], failed: [] });
+  view.areas.post.set_value("Next.");
+  view.areas.post.change({}, cx);
+  host.timers.at(-1)();
+  await settle({ ...saved, post: "Next." });
+  assert.match(labels(render()), /No running agent got it/);
+});
+
 test("a held S, or an edit after the first press, doesn't confirm the send", async () => {
   const { key, render, settle, host, view, cx } = mount(Revive, [entry]);
   key("m");

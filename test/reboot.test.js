@@ -112,6 +112,19 @@ test("broadcast types the pre-reboot message into every running agent, never as 
   // not a login or an MCP server: t6, t7, m1/t8, t10 and t11 are neither sent nor failed.
 });
 
+test("broadcast reaches the Claude picker and leaves Copilot login and Droid exec alone", POSIX_HARNESS, () => {
+  const w = world([
+    agentTerminal("t1", ["claude", "--resume", "--model", "sonnet"]),
+    agentTerminal("t2", ["claude", "-r"]),
+    agentTerminal("t3", ["copilot", "--model", "gpt-5", "login"]),
+    agentTerminal("t4", ["droid", "-m", "gpt-5", "exec", "x"]),
+    agentTerminal("t5", ["claude", "--resume", "mcp", "serve"]),
+  ]);
+  const r = w.run(["broadcast"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(w.sent().map((s) => s.t).sort(), ["t1", "t2"]);
+});
+
 test("broadcast refuses an empty pre-reboot message", POSIX_HARNESS, () => {
   const w = world([agentTerminal("t1", ["claude"])]);
   w.run(["messages", "set", "--pre", "  "]);
@@ -158,6 +171,10 @@ test("check gives a session it resumes after a reboot the post-reboot message, w
   const after = check(at + 1000);
   assert.match(after, new RegExp(`claude --resume ${ID} 'Back from the reboot\\.'`));
   assert.match(after, /with the post-reboot message/);
+  // The dialog's manual Resume uses the same record and settings, without a first prompt.
+  const manual = w.run(["resume", "t1"], { CLAUDE_CONFIG_DIR: config, REVIVE_BOOT_MS: String(at + 1000) });
+  assert.equal(manual.status, 0, manual.stderr);
+  assert.deepEqual(w.sent().map((s) => s.text), [`cd -- ${work} && claude --resume ${ID}`]);
   // A core restart: the machine was up before the record.
   const restart = check(at - 1000);
   assert.match(restart, tail);

@@ -288,6 +288,38 @@ test("the same session starting again keeps its resumed mark", POSIX_HARNESS, ()
   assert.ok(Math.abs(Number(got["revive.boot"]) - boot) < 5000, got["revive.boot"]);
 });
 
+test("a same-session start without uptime prevents a greeting on a same-boot core restart", POSIX_HARNESS, () => {
+  const labels = { ...remembered, "revive.at": "1100000", "revive.boot": "1000000" };
+  const { run, calls, set, state, dir } = setup({ labels, argv: ["claude", "--resume", ID] });
+  const root = realpathSync(dir);
+  const work = join(root, "work");
+  const config = join(root, "config");
+  const project = join(config, "projects", work.replace(/[^A-Za-z0-9]/g, "-"));
+  mkdirSync(work);
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, `${ID}.jsonl`), "{}\n");
+  const env = { ...base, CLAUDE_CONFIG_DIR: config, REVIVE_HC: join(root, "hc"), HC_TERMINAL_ID: "t1",
+    REVIVE_MESSAGES: join(root, "messages.json") };
+  execFileSync(process.execPath, [ENGINE, "messages", "set", "--post-on", "on", "--post", "Back."], { env });
+  const preload = join(root, "no-uptime.cjs");
+  writeFileSync(preload, 'require("node:os").uptime = () => { throw new Error("uptime unavailable"); };\n');
+  run({ ...start, source: "resume", cwd: work }, {
+    env: { CLAUDE_CONFIG_DIR: config, REVIVE_BOOT_MS: "", NODE_OPTIONS: `--require="${preload}"` },
+  });
+  const recorded = { ...labels, ...set(calls()) };
+  assert.equal(recorded["revive.at"], labels["revive.at"]);
+  assert.equal(recorded["revive.boot"], "");
+  assert.ok(Number(recorded["revive.started"]) > 2_000_000);
+  assert.equal(recorded["revive.cwd"], work);
+  assert.ok(!recorded["revive.resumed"]);
+  state({ labels: recorded, argv: ["zsh"] });
+  const check = (boot) => execFileSync(process.execPath, [ENGINE, "check", "--shell", "4243"], {
+    env: { ...env, FAKE_PID: "4243", REVIVE_BOOT_MS: String(boot) }, encoding: "utf8",
+  });
+  assert.match(check(2_000_000), new RegExp(`claude --resume ${ID}\\n`));
+  assert.match(check(Date.now() + 120_000), new RegExp(`claude --resume ${ID} 'Back\\.'`));
+});
+
 test("a new session starts without a resumed mark", POSIX_HARNESS, () => {
   const { run, calls, set } = setup({ labels: { ...remembered, "revive.session": "aaaaaaaa-0000-0000-0000-000000000000", "revive.resumed": "1700000000000" } });
   run({ ...start, source: "clear" });

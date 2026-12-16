@@ -116,14 +116,13 @@ export const BOOT_SLACK_MS = 60_000;
  * Whether the machine rebooted since the session last ran. A record keeps the
  * boot it was written in (`boot`, set by every SessionStart, adoption and
  * resume), so a session resumed outside Revive after a reboot, then brought
- * back by a core restart, isn't taken for a reboot again. If uptime was
- * unavailable at the last resume, the boot label may be stale. Always check
- * the latest start or resume as well.
+ * back by a core restart, isn't taken for a reboot again. Check the latest
+ * start and resume even if the boot label is missing or stale.
  */
 export function rebooted(rec, bootMs) {
   if (!Number.isFinite(bootMs)) return false;
   const boot = Number(rec?.boot) || 0;
-  const last = Math.max(Number(rec?.at) || 0, Number(rec?.resumed) || 0);
+  const last = Math.max(Number(rec?.at) || 0, Number(rec?.started) || 0, Number(rec?.resumed) || 0);
   if (bootMs <= last) return false;
   return boot > 0 ? bootMs - boot > BOOT_SLACK_MS : last > 0;
 }

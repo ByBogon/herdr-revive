@@ -151,9 +151,9 @@ latest release* when a newer release is out. To do it:
       agents: api / 1, web / 2.* and, in `ansi1`, *Not sent to infra / 1 (Codex: …)* for
       each the engine couldn't type into.
     - **AFTER A REBOOT**, with the switch on the section's title row and a word before it
-      (*Off* in `dim`, *Sends after a reboot* in `foreground`): *The first prompt of each
-      session Revive brings back after the machine reboots, for Claude Code, Codex, Cursor
-      and Antigravity CLI. Not after a core restart.*; the message's text area, at 55% opacity while
+      (*Off* in `dim`, *Sends after a reboot* in `foreground`): *Only on automatic resumes
+      after a machine reboot. Claude Code, Codex, Cursor and Antigravity CLI receive it
+      as the first prompt.* The message's text area is at 55% opacity while
       the switch is off (still editable); *Reset to default* when it differs.
     - Edits are saved 600ms after the last keystroke (`revive.mjs messages set`), and
       before a send. Within the dialog, saves, the switch, a reset and a send run one
@@ -223,6 +223,7 @@ A session is remembered as labels on its herdr-core terminal:
 | `revive.since` | That program's start time (`ps -o lstart`; on Windows `Win32_Process.CreationDate`), so a new shell that got an old pid after a reboot is still new |
 | `revive.foreground` | Foreground PID and process start time, refreshed on each recorded start or adoption |
 | `revive.at` | When the session was first recorded (ms) |
+| `revive.started` | Time of the latest SessionStart hook (ms), including a manual restart of the same session |
 | `revive.boot` | When the machine booted (ms, `now - os.uptime()`), as of the session's last start, adoption or resume; tells a reboot from a core restart for the post-reboot message |
 | `revive.resumed` | When Revive last resumed it (ms); kept until a new session starts |
 | `revive.failed` | When a resume gave up within 15 seconds (ms) |
@@ -576,7 +577,9 @@ Not checked yet: a real reboot with a Muse session open.
   descriptor. Anything else reads as no settings (the defaults, post-reboot message off).
   A relative `XDG_STATE_HOME` or `REVIVE_MESSAGES` is ignored. It is written through a
   fresh private temporary file and a rename.
-  `check` decides the post-reboot message before it marks the resume: the switch is on,
+  Only automatic resumes through `check` can include the post-reboot message.
+  Manual **Resume** in the dialog always skips it. Before marking the resume,
+  `check` verifies that the switch is on,
   the message isn't blank, and the machine rebooted since the session last ran. Every
   SessionStart, adoption and resume writes the boot it ran in (`revive.boot`,
   `now - os.uptime()`); a boot more than a minute later than that is another boot. So a
@@ -584,11 +587,10 @@ Not checked yet: a real reboot with a Muse session open.
   isn't greeted twice. It's an estimate: a clock correction of more than a minute reads
   as a reboot, two boots less than a minute apart as one, and a resume outside Revive
   whose agent runs no SessionStart keeps the older boot. If the uptime can't be read,
-  no boot is recorded and nothing counts as a reboot; recording and resuming go on.
-  The boot must also be newer than the recorded start and last resume, since an
-  unavailable uptime can leave an old boot label in place. Without a boot label,
-  Revive uses those timestamps alone. A record with no timestamps never gets a
-  message. It goes on the resume's
+  Revive clears the old boot label and skips the greeting on that resume.
+  The boot must also be newer than the first recording, latest SessionStart and
+  last resume. Without a boot label, Revive uses those timestamps alone.
+  A record with no timestamps never gets a message. The greeting goes on the resume's
   command line as the first prompt, always in single quotes (zsh expands a bare `=word`
   or a global alias) (`greet` in `AGENTS`: Claude Code, Codex and Cursor take it as a
   positional prompt, Antigravity CLI as `--prompt-interactive`, checked against their

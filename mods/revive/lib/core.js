@@ -9,7 +9,7 @@
 
 export const PREFIX = "revive.";
 // `ended` is no longer written; it stays here so clearing removes it from older records.
-export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "foreground", "at", "boot", "ended", "resumed", "failed", "auto", "restore"];
+export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "foreground", "at", "started", "boot", "ended", "resumed", "failed", "auto", "restore"];
 
 /**
  * How an agent's SessionEnd reason is taken: "ignore" (the same process starts
@@ -713,6 +713,8 @@ export function typingAgentKey(argv = []) {
  * Codex's and Cursor's `resume` and `fork` are the chat, so they aren't here.
  */
 const NOT_CHAT = {
+  copilot: [...COPILOT_COMMANDS],
+  droid: ["exec", "help"],
   claude: ["accept-program", "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "logs", "mcp",
     "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill", "ultrareview", "update", "upgrade"],
   codex: ["agents", "exec", "e", "review", "login", "logout", "mcp", "mcp-server", "plugin", "app-server", "remote-control", "app",
@@ -725,15 +727,16 @@ const NOT_CHAT = {
 // Unknown options may hide a subcommand behind their value. Skip those
 // launches instead of typing into a server or a login prompt.
 const CHAT_VALUES = {
-  claude: new Set(["--model", "--agent", "--permission-mode", "--effort", "--settings", "--session-id",
-    "--system-prompt", "--append-system-prompt", "--name", "-n", "--resume", "-r"]),
-  cursor: new Set(["--model", "--mode", "--sandbox", "--workspace", "--api-key", "--resume"]),
+  claude: new Set(["--effort", "--settings", "--session-id",
+    "--system-prompt", "--append-system-prompt", "--name", "-n"]),
+  cursor: new Set(["--workspace", "--api-key", "--resume"]),
   codex: CODEX_VALUE_FLAGS,
+  copilot: new Set(["--resume"]),
+  droid: new Set(["--resume", "-r", "--fork"]),
 };
 const CHAT_SWITCHES = {
-  claude: new Set(["-c", "--continue", "--fork-session", "--dangerously-skip-permissions",
-    "--allow-dangerously-skip-permissions", "--verbose", "--bare", "--chrome", "--no-chrome"]),
-  cursor: new Set(["-f", "--force", "--yolo", "--plan", "--continue", "--trust"]),
+  claude: new Set(["-c", "--continue", "--fork-session", "--verbose", "--bare", "--chrome", "--no-chrome"]),
+  cursor: new Set(["--continue", "--trust"]),
   codex: CODEX_SWITCHES,
 };
 
@@ -742,9 +745,19 @@ function chatLaunch(key, args) {
     const word = args[i];
     if (word === "--") return true;
     if (!word.startsWith("-")) return !NOT_CHAT[key].includes(word);
-    if (CHAT_SWITCHES[key].has(word)) continue;
     const [flag] = word.split("=", 1);
-    if (!CHAT_VALUES[key].has(flag)) return false;
+    // Claude can show a picker with no selector. A subcommand in the
+    // selector position is ambiguous, so leave that terminal alone.
+    const picker = key === "claude" && (flag === "--resume" || flag === "-r");
+    if (picker && word === flag) {
+      const next = args[i + 1];
+      if (next === undefined || next.startsWith("-")) continue;
+      if (NOT_CHAT.claude.includes(next)) return false;
+    }
+    // Reuse known switch and single-value arities. Variadic options are ambiguous.
+    const carried = arity(AGENTS[key].carry[flag]);
+    if (CHAT_SWITCHES[key]?.has(word) || (flag === word && carried === 0)) continue;
+    if (!picker && !CHAT_VALUES[key].has(flag) && carried !== 1) return false;
     const value = flag === word ? args[++i] : word.slice(flag.length + 1);
     if (!value || value.startsWith("-")) return false;
   }
@@ -1206,6 +1219,7 @@ export function readRecord(labels) {
     since: get("since") || null,
     foreground: get("foreground") || null,
     at: num(get("at")),
+    started: num(get("started")),
     boot: num(get("boot")),
     resumed: num(get("resumed")),
     failed: num(get("failed")),
@@ -1234,7 +1248,7 @@ export function recordArgs(fields, labels) {
  * can't resume the same session again.
  */
 export const resumedArgs = ({ pid, since, now = Date.now(), boot = null }) =>
-  labelArgs({ shell: pid, since, resumed: now, failed: null, ended: null, ...(boot ? { boot } : {}) });
+  labelArgs({ shell: pid, since, resumed: now, failed: null, ended: null, boot });
 
 /** The labels that are the person's choice for that terminal, not part of a session. */
 const CHOICES = ["auto", "restore"];

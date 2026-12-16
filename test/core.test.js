@@ -149,8 +149,8 @@ test("shell quoting survives the shell", POSIX_HARNESS, () => {
 
 test("labels read back as a record", () => {
   // `ended` from older versions is read past.
-  const rec = readRecord(labels({ agent: "claude", session: ID, cwd: "/w", flags: '["--model","opus"]', shell: 41, at: 5, boot: 3, ended: "other" }));
-  assert.deepEqual(rec, { agent: "claude", session: ID, cwd: "/w", flags: ["--model", "opus"], needs: [], transcript: null, shell: 41, since: null, foreground: null, at: 5, boot: 3, resumed: null, failed: null, auto: true, restore: false });
+  const rec = readRecord(labels({ agent: "claude", session: ID, cwd: "/w", flags: '["--model","opus"]', shell: 41, at: 5, started: 8, boot: 3, ended: "other" }));
+  assert.deepEqual(rec, { agent: "claude", session: ID, cwd: "/w", flags: ["--model", "opus"], needs: [], transcript: null, shell: 41, since: null, foreground: null, at: 5, started: 8, boot: 3, resumed: null, failed: null, auto: true, restore: false });
   assert.equal(readRecord({}), null);
   assert.equal(readRecord(undefined), null);
   assert.deepEqual(readRecord(labels({ session: ID, flags: "{broken" })).flags, []);
@@ -168,6 +168,7 @@ test("label arguments set, and empty values remove", () => {
   assert.ok(cleared.includes("revive.session="));
   assert.ok(cleared.includes("revive.foreground="));
   assert.ok(cleared.includes("revive.boot="));
+  assert.ok(cleared.includes("revive.started="));
   assert.ok(!cleared.some((a) => a.startsWith("revive.auto")), "the person's auto choice outlives a session");
   assert.ok(!cleared.some((a) => a.startsWith("revive.restore")), "and so does the restore choice");
 });
@@ -578,7 +579,34 @@ test("broadcast skips option values before subcommands and rejects ambiguous lau
   assert.equal(typingAgentKey(["cursor-agent", "--model=auto", "--resume", ID]), "cursor");
 });
 
+test("broadcast recognizes Claude's resume picker without mistaking subcommands for names", () => {
+  for (const flag of ["--resume", "-r"]) {
+    assert.equal(typingAgentKey(["claude", flag]), "claude");
+    assert.equal(typingAgentKey(["claude", flag, "--model", "sonnet"]), "claude");
+    assert.equal(typingAgentKey(["claude", flag, "work chat", "--model", "sonnet"]), "claude");
+    assert.equal(typingAgentKey(["claude", flag, "mcp", "serve"]), null);
+    assert.equal(typingAgentKey(["claude", flag, "--model", "sonnet", "mcp", "serve"]), null);
+    assert.equal(typingAgentKey(["claude", flag, "work chat", "mcp", "serve"]), null);
+    assert.equal(typingAgentKey(["claude", flag, "--model"]), null);
+  }
+  assert.equal(typingAgentKey(["claude", "--resume=work", "--model", "sonnet"]), "claude");
+});
+
+test("broadcast filters Copilot and Droid subcommands even after global options", () => {
+  for (const argv of [
+    ["copilot", "--model", "gpt-5", "login"],
+    ["node", "/bin/copilot", "--plan", "--model=gpt-5", "mcp", "list"],
+    ["copilot", "--help"], ["copilot", "--unknown", "value", "login"],
+    ["droid", "-m", "gpt-5", "exec", "x"],
+    ["droid", "--auto", "high", "--use-spec", "exec", "x"],
+    ["droid", "--help"], ["droid", "--unknown", "value", "exec"],
+  ]) assert.equal(typingAgentKey(argv), null, argv.join(" "));
+  assert.equal(typingAgentKey(["copilot", "--plan", "--model", "gpt-5", "--resume", ID]), "copilot");
+  assert.equal(typingAgentKey(["droid", "--auto", "high", "--resume", ID]), "droid");
+  assert.equal(typingAgentKey(["droid", "--use-spec", "--fork", ID]), "droid");
+});
+
 test("a resume notes the boot it ran in", () => {
   assert.ok(resumedArgs({ pid: 1, since: "s", now: 2, boot: 7 }).includes("revive.boot=7"));
-  assert.ok(!resumedArgs({ pid: 1, since: "s", now: 2 }).some((a) => a.startsWith("revive.boot")));
+  assert.ok(resumedArgs({ pid: 1, since: "s", now: 2, boot: null }).includes("revive.boot="));
 });
