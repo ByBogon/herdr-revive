@@ -1238,7 +1238,7 @@ export default class Revive extends View {
   header(t) {
     const busy = this.busy || this.snapshotBusy;
     if (this.page === "messages") return h_flex().items_center().px(20).py(18)
-      .child(div().flex_1().font_semibold().text_color(t.foreground).child("Reboot messages"))
+      .child(div().flex_1().text_size(14).font_medium().text_color(t.foreground).child("Reboot messages"))
       .child(button(t, "messages-back", "Back", (_e, cx) => this.back(cx), { kind: "outline", small: true, hint: "Esc" }));
     const canClose = !this.dashboard?.busy && !this.snapshotBusy;
     return h_flex().flex_none().items_center().gap(12).px(20).py(18)
@@ -1497,11 +1497,8 @@ export default class Revive extends View {
     const s = this.setup;
     // Reboot messages are for every agent, not one session: the way there stays in the footer,
     // with a dot while the post-reboot message is on.
-    const messagesKey = h_flex().id("open-messages").gap(4).items_center().cursor_pointer()
-      .hover((st) => st.text_color(t.foreground))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => this.openMessages(cx))
-      .child(kbd(t, "M")).child("reboot messages")
+    const messagesKey = button(t, "open-messages", "Reboot messages", (_e, cx) => this.openMessages(cx),
+      { kind: "ghost", small: true, hint: "M" })
       .when(Boolean(this.msgs?.postOn), (el) => el.child(div().size(6).rounded(3).bg(t.ansi2)));
     const refresh = button(t, "refresh", "Refresh", (_e, cx) => this.load(cx),
       { kind: "ghost", small: true, icon: "refresh", hint: "R", disabled: this.busy || this.loading });
