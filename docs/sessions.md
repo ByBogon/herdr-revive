@@ -115,7 +115,7 @@ own history, but both agents edit files in the same folder. Check
 ### Fork into Worktree
 
 **Fork into Worktree** is available for local Codex CLI **0.177.3** sessions
-with a recorded message. [The macOS test](../RECIPE.md#verifying-a-worktree-fork)
+with a recorded message. [The macOS test](implementation.md#verifying-a-worktree-fork)
 confirmed conversation recall, independent histories and the working directory
 in Herdr Core. If a standalone update changes the CLI on your PATH, Revive
 can still use the verified build when the operating system confirms it is
