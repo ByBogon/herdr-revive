@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { codexPrompt, validId, sessionIdentity, canonicalSession } from "./core.js";
+import { codexPrompt, codexResumeSession, validId, sessionIdentity, canonicalSession } from "./core.js";
 
 /** A folder as Claude Code and Droid name its store: every non-alphanumeric a dash. */
 const dashed = (cwd) => cwd.replace(/[^A-Za-z0-9]/g, "-");
@@ -125,11 +125,24 @@ const FINDERS = {
    * process, whose first message is that prompt (`codexPrompt`). A rollout
    * there that has no first message yet, or not even its session_meta, may be
    * this process's own while another's already matches: then it finds nothing
-   * until that one has written its message. Anything else finds nothing rather
+   * until that one has written its message. A process started with an explicit
+   * `codex resume <id>` (`codexResumeSession`) is matched by that id instead,
+   * when the saved conversation with a message was written in the folder the
+   * live process runs in; no start window applies, since the conversation and
+   * its rollout are older than the process. Anything else finds nothing rather
    * than guess. Checked by hand on Windows with codex 0.171.0.
    */
   codex: ({ dirs, cwd, startedMs, argv }) => {
-    if (!cwd || !Number.isFinite(startedMs)) return null;
+    if (!cwd) return null;
+    // An explicit `codex resume <id>` names the saved conversation. It may
+    // predate the process by any amount, so no start window: require only the
+    // saved rollout with a message, in the folder the live process runs in.
+    const resumed = canonicalSession("codex", codexResumeSession(Array.isArray(argv) ? argv : []));
+    if (resumed) {
+      const head = codexConversation(resumed, { dirs });
+      return head && sameFolder(head.cwd, cwd) ? resumed : null;
+    }
+    if (!Number.isFinite(startedMs)) return null;
     // Revive's explicit cross-directory launch uses its own unique target
     // folder. Match the rollout's parent, never the selector as the live ID.
     const cd = argv?.lastIndexOf("--cd") ?? -1;

@@ -129,7 +129,7 @@ test("adopt skips recorded terminals, one-shot runs, unknown sessions and other 
     "  t2  Claude Code: a one-shot run, with no session to bring back",
     "  t3  Claude Code: Revive can't find its session from its files",
     "  t4  Claude Code: Revive can't find its session from its files",
-    "  t5  Codex: Revive couldn't verify this Codex session through Herdr Core or match its first message on the command line",
+    "  t5  Codex: Revive couldn't verify this Codex session through Herdr Core or match its first message or explicit resume id on the command line",
     "",
   ].join("\n"), "a recorded terminal, a shell and another machine's terminal say nothing");
 });
@@ -200,16 +200,16 @@ test("one session is adopted into one terminal only", POSIX_HARNESS, () => {
 
 /**
  * A Codex rollout in `w`'s home, started a second after this test's process
- * (the terminals' program, so `ps` gives the start it is matched against);
- * `message` null for one that hasn't written its first message yet.
+ * (the terminals' program, so `ps` gives the start it is matched against)
+ * unless `startedAt` names an older saved conversation; `message` null for
+ * one that hasn't written its first message yet.
  */
-function codexRollout(w, { id, cwd, message }) {
-  const started = Date.parse(since);
-  const d = new Date(started);
+function codexRollout(w, { id, cwd, message, startedAt = Date.parse(since) + 1000 }) {
+  const d = new Date(startedAt);
   const dir = join(w.home, ".codex", "sessions", String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `rollout-x-${id}.jsonl`), [
-    { type: "session_meta", payload: { id, cwd, timestamp: new Date(started + 1000).toISOString() } },
+    { type: "session_meta", payload: { id, cwd, timestamp: new Date(startedAt).toISOString() } },
     ...(message === null ? [] : [{ type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", content: [{ type: "text", text: message }] } } }]),
   ].map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
@@ -229,6 +229,31 @@ test("adopt remembers a Codex session by the first message on its command line",
   const labels = w.labelsOf(t);
   assert.equal(labels["revive.agent"], "codex");
   assert.equal(labels["revive.session"], D);
+  assert.equal(labels["revive.flags"], '["--no-daemon"]');
+  assert.match(resumeLine(readRecord(labels), { unattended: true }), new RegExp(`^cd -- ${re(work)} && REVIVE_RESUME=\\S+ codex resume --no-daemon ${D}$`));
+});
+
+test("adopt remembers an explicitly resumed Codex session from its saved conversation folder", POSIX_HARNESS, () => {
+  const w = world();
+  const work = w.folder("work");
+  codexRollout(w, { id: D, cwd: work, message: "old task", startedAt: Date.parse(since) - 30 * 24 * 60 * 60_000 });
+  const t = w.terminal({ argv: ["codex", "resume", "--no-daemon", D], cwd: work, fg: SHELL });
+  const list = listEntries(w)[0];
+  assert.equal(list.rec.session, D);
+  assert.equal(list.unrecorded, true);
+  assert.equal(list.rememberable, true);
+  const dry = w.run(["adopt", "--dry-run"]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.deepEqual(w.calls(), []);
+  assert.match(dry.stdout, /^Would remember 1 running session:\n {2}t1 {2}Codex 3fbe1111 {2}\S+work\n/);
+  assert.match(dry.stdout, new RegExp(`revive\\.session=${D} .*'revive\\.flags=\\["--no-daemon"\\]'`));
+  const r = w.run(["adopt"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Remembered 1 running session:\n {2}t1 {2}Codex 3fbe1111 {2}\S+work\n/);
+  const labels = w.labelsOf(t);
+  assert.equal(labels["revive.agent"], "codex");
+  assert.equal(labels["revive.session"], D);
+  assert.equal(labels["revive.cwd"], work);
   assert.equal(labels["revive.flags"], '["--no-daemon"]');
   assert.match(resumeLine(readRecord(labels), { unattended: true }), new RegExp(`^cd -- ${re(work)} && REVIVE_RESUME=\\S+ codex resume --no-daemon ${D}$`));
 });

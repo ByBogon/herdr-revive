@@ -1456,7 +1456,7 @@ async function restore(args) {
 
 /** The agents whose running session Revive can find for sure, and so remember (`adopt`). */
 const REMEMBERABLE = ["claude", "codex", "grok"];
-const CODEX_UNFOUND = "Revive couldn't verify this Codex session through Herdr Core or match its first message on the command line";
+const CODEX_UNFOUND = "Revive couldn't verify this Codex session through Herdr Core or match its first message or explicit resume id on the command line";
 
 /**
  * What adopting a terminal would record: `{ agent, session, fields }`, the
