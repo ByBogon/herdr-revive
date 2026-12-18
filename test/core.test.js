@@ -254,6 +254,9 @@ test("a run that answers and quits is told from a session", () => {
   assert.equal(isOneShot("claude", ["node", "/x/bin/claude", "-p", "hi"]), true);
   assert.equal(isOneShot("claude", ["claude", "--model", "opus"]), false);
   assert.equal(isOneShot("claude", ["claude", "--permission-mode", "plan"]), false, "a flag that only contains p");
+  assert.equal(isOneShot("claude", ["headroom", "wrap", "claude", "fix", "-p", "bug"], { CLAUDE_CODE_ENTRYPOINT: "cli" }), false, "the environment overrides a prompt word");
+  assert.equal(isOneShot("claude", ["headroom", "wrap", "claude", "fix it"], { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" }), true, "the SDK entrypoint is one-shot even without -p");
+  assert.equal(isOneShot("claude", ["claude", "-p", "hi"], {}), true, "no entrypoint falls back to the command line");
   assert.equal(isOneShot("codex", ["codex", "exec", "fix it"]), true);
   assert.equal(isOneShot("codex", ["codex", "e", "fix it"]), true);
   assert.equal(isOneShot("codex", ["codex", "-p", "work"]), false, "codex's -p is --profile");

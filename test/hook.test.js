@@ -86,6 +86,7 @@ delete base.CODEX_HOME;
 delete base.PI_CODING_AGENT_DIR;
 delete base.PI_CODING_AGENT_SESSION_DIR;
 delete base.COPILOT_HOME;
+delete base.CLAUDE_CODE_ENTRYPOINT;
 
 const remembered = { "revive.agent": "claude", "revive.session": ID, "revive.shell": "4242" };
 
@@ -125,6 +126,38 @@ test("Codex exec after global options leaves the remembered interactive session 
   run({ ...start, session_id });
   run({ hook_event_name: "SessionEnd", session_id, reason: "other" });
   assert.deepEqual(calls(), []);
+});
+
+test("a wrapped Claude's prompt word -p doesn't make it one-shot when the environment says CLI", POSIX_HARNESS, () => {
+  const { run, calls, set } = setup({ argv: ["claude", "fix", "-p", "bug"] });
+  run(start, { env: { CLAUDE_CODE_ENTRYPOINT: "cli" } });
+  assert.equal(set(calls())["revive.session"], ID);
+});
+
+test("Claude Code's SDK entrypoint is one-shot even when its command line has no -p", POSIX_HARNESS, () => {
+  const { run, calls } = setup({ labels: remembered });
+  run({ ...start, session_id: "11111111-2222-4333-8444-555566667777" }, { env: { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" } });
+  assert.deepEqual(calls(), []);
+});
+
+test("a Codex SessionStart without a rollout on disk leaves the remembered session alone", POSIX_HARNESS, () => {
+  const other = "11111111-2222-4333-8444-555566667777";
+  const fixture = setup({ bin: "codex", argv: ["codex"], labels: { ...remembered, "revive.agent": "codex" } });
+  const env = { REVIVE_ROLLOUT_MS: "0" };
+  fixture.run({ ...start, session_id: other, transcript_path: "/no/such/rollout.jsonl" }, { env });
+  fixture.run({ ...start, session_id: other, transcript_path: "relative/rollout.jsonl" }, { env });
+  assert.deepEqual(fixture.calls(), []);
+});
+
+test("a Codex SessionStart with a rollout on disk is recorded", POSIX_HARNESS, () => {
+  const dir = mkdtempSync(join(tmpdir(), "revive-codex-"));
+  const rollout = join(dir, `${ID}.jsonl`);
+  writeFileSync(rollout, "{}\n");
+  const fixture = setup({ bin: "codex", argv: ["codex"] });
+  fixture.run({ ...start, transcript_path: rollout }, { env: { REVIVE_ROLLOUT_MS: "0" } });
+  const got = fixture.set(fixture.calls());
+  assert.equal(got["revive.agent"], "codex");
+  assert.equal(got["revive.session"], ID);
 });
 
 test("an automatic resume keeps its original flags through start and compaction for a later manual resume", POSIX_HARNESS, () => {
@@ -436,7 +469,7 @@ test("an agent running with nothing on record is listed with its folder", POSIX_
 });
 
 /** A fake `hc` with one idle shell whose labels remember a session, for `revive.mjs resume`. */
-function resumeSetup(extra = {}, terminal = {}) {
+function resumeSetup(extra = {}, terminal = {}, { ps = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "revive-resume-"));
   const work = realpathSync(mkdtempSync(join(tmpdir(), "revive-work-")));
   const hc = join(dir, "hc");
@@ -448,24 +481,36 @@ if (cmd === "get") console.log(JSON.stringify({ address: t, state: "live", pid: 
   labels: ${JSON.stringify(labels)},
   foreground: { pid: 4242, argv: ["zsh"], cwd: "/w" }, ...${JSON.stringify(terminal)} }));
 else if (cmd === "send") fs.writeFileSync(${JSON.stringify(join(dir, "sent.json"))}, JSON.stringify({ text: rest[0], from: process.env.HC_TERMINAL_ID ?? null }));
+else if (cmd === "keys") fs.writeFileSync(${JSON.stringify(join(dir, "keys.json"))}, JSON.stringify({ terminal: t, keys: rest }));
 else if (cmd === "label") fs.appendFileSync(${JSON.stringify(join(dir, "labels.txt"))}, rest.join(" ") + "\\n");
 else if (cmd === "ls") console.log(JSON.stringify({ terminals: [{ address: "t1" }] }));
 `);
   chmodSync(hc, 0o755);
-  const list = () => JSON.parse(execFileSync("node", [ENGINE, "list"], { env: { ...base, REVIVE_HC: hc }, encoding: "utf8" })).entries[0];
+  if (ps) {
+    writeFileSync(join(dir, "ps"), `#!/bin/sh\ncat <<'EOF'\n${ps.join("\n")}\nEOF\n`);
+    chmodSync(join(dir, "ps"), 0o755);
+  }
+  const env = { ...base, REVIVE_HC: hc, ...(ps ? { PATH: `${dir}:${process.env.PATH}` } : {}) };
+  const list = () => JSON.parse(execFileSync("node", [ENGINE, "list"], { env, encoding: "utf8" })).entries[0];
   const resume = () => {
-    try { execFileSync("node", [ENGINE, "resume", "t1"], { env: { ...base, REVIVE_HC: hc, HC_TERMINAL_ID: "t9" }, stdio: "pipe" }); return null; }
+    try { execFileSync("node", [ENGINE, "resume", "t1"], { env: { ...env, HC_TERMINAL_ID: "t9" }, stdio: "pipe" }); return null; }
     catch (err) { return String(err.stderr); }
   };
   const read = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : null);
-  return { work, hc, list, resume, sent: () => JSON.parse(read("sent.json") ?? "null"), labelled: () => read("labels.txt") ?? "" };
+  return {
+    work, hc, list, resume, sent: () => JSON.parse(read("sent.json") ?? "null"), keys: () => JSON.parse(read("keys.json") ?? "null"),
+    labelled: () => read("labels.txt") ?? "",
+  };
 }
 
-test("Resume types the command as is, even when run from inside a herdr terminal", POSIX_HARNESS, () => {
+const RESET = "printf '\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?2031l'; ";
+
+test("Resume clears the prompt, resets terminal modes, and types the command as is", POSIX_HARNESS, () => {
   // From a terminal, `hc send` would deliver the text as a note (<hc from="t9">…</hc>).
-  const { work, resume, sent } = resumeSetup();
+  const { work, resume, sent, keys } = resumeSetup();
   assert.equal(resume(), null);
-  assert.equal(sent().text, `cd -- ${work} && codex resume ${ID}`);
+  assert.deepEqual(keys(), { terminal: "t1", keys: ["ctrl+e", "ctrl+u"] });
+  assert.equal(sent().text, `${RESET}cd -- ${work} && codex resume ${ID}`);
   assert.equal(sent().from, null);
 });
 
@@ -534,7 +579,23 @@ test("restore turns omp's --restore on and off for a terminal, and refuses anoth
 test("Resume by hand sends --restore for an omp terminal that opted in", POSIX_HARNESS, () => {
   const { work, resume, sent } = resumeSetup({ "revive.agent": "omp", "revive.restore": "on" });
   assert.equal(resume(), null);
-  assert.equal(sent().text, `cd -- ${work} && omp --restore ${ID}`);
+  assert.equal(sent().text, `${RESET}cd -- ${work} && omp --restore ${ID}`);
+});
+
+test("an agent behind a wrapper with another name is found among the foreground's children", POSIX_HARNESS, () => {
+  const ps = [
+    "  100     1 Sat Oct 31 18:49:55 2026     /bin/zsh -l",
+    "  200   100 Sat Oct 31 18:49:55 2026     headroom wrap claude fix it",
+    "  201   200 Sat Oct 31 18:50:01 2026     claude --model opus",
+  ];
+  const terminal = {
+    pid: 100, foreground: { pid: 200, argv: ["headroom", "wrap", "claude", "fix", "it"], cwd: "/w" }, cwd: "/w",
+  };
+  const fixture = resumeSetup({ "revive.agent": "claude", "revive.session": ID, "revive.shell": "100" }, terminal, { ps });
+  assert.equal(fixture.list().live, "claude");
+  assert.equal(fixture.list().state, "running");
+  assert.match(fixture.resume(), /Claude Code is already running in t1/);
+  assert.equal(fixture.sent(), null);
 });
 
 test("Resume by hand refuses a session with needs, keeps it and shows the command", POSIX_HARNESS, () => {

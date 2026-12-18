@@ -174,7 +174,8 @@ test("check gives a session it resumes after a reboot the post-reboot message, w
   // The dialog's manual Resume uses the same record and settings, without a first prompt.
   const manual = w.run(["resume", "t1"], { CLAUDE_CONFIG_DIR: config, REVIVE_BOOT_MS: String(at + 1000) });
   assert.equal(manual.status, 0, manual.stderr);
-  assert.deepEqual(w.sent().map((s) => s.text), [`cd -- ${work} && claude --resume ${ID}`]);
+  const reset = "printf '\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?2031l'; ";
+  assert.deepEqual(w.sent().map((s) => s.text), [`${reset}cd -- ${work} && claude --resume ${ID}`]);
   // A core restart: the machine was up before the record.
   const restart = check(at - 1000);
   assert.match(restart, tail);
