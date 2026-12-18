@@ -196,6 +196,7 @@ only in a resume you start from the dialog:
 | Droid | `--auto` |
 | Grok | `--always-approve`, `--permission-mode` other than `default`, `plan` or `dontAsk`, `--sandbox` other than `strict` |
 | Muse | `--approval-mode` other than `untrusted` or `on-request` |
+| OpenCode | `--auto` |
 | pi | `-a`/`--approve` |
 
 A label can be written by any program that talks to herdr-core, including an agent running
@@ -261,9 +262,10 @@ background service. [Antigravity CLI](agents.md#antigravity-cli) uses a temporar
 process to detect when the agent exits.
 
 1. **Record.** When an agent starts a session in a Herdr terminal, its `SessionStart` hook
-   runs `revive.mjs hook`. pi and omp have no hooks file: Revive's extension for each runs
-   it with the same payload. The session id is the hook's `session_id` (Claude Code,
-   Codex, Droid, Copilot CLI, pi, omp) or `conversation_id` (Cursor, whose folder comes from
+   runs `revive.mjs hook`. pi, omp and OpenCode have no hooks file: Revive's extensions
+   for pi and omp, and OpenCode's TUI plugin, run it with the same payload. The session
+   id is the hook's `session_id` (Claude Code,
+   Codex, Droid, Copilot CLI, pi, omp, OpenCode) or `conversation_id` (Cursor, whose folder comes from
    `workspace_roots`). The hook labels the terminal (`hc label`) with the agent, the
    session id, the folder, the flags worth keeping, and the pid and start time of the
    terminal's program. Only the agent in the terminal's foreground is recorded (with any
@@ -277,7 +279,9 @@ process to detect when the agent exits.
    `completed` and `user_close` forget the session; anything else (`aborted`, `error`, …)
    keeps it. Copilot CLI's `complete` (a `-p` run) forgets it, and its `user_exit` forgets
    it only if the terminal's shell is still alive a moment later (see
-   [Copilot CLI](agents.md#copilot-cli)).
+   [Copilot CLI](agents.md#copilot-cli)). OpenCode's TUI plugin sends `prompt_input_exit`
+   when the session route is left or the TUI disposes cleanly, and skips it on SIGTERM
+   or SIGHUP (see [OpenCode](agents.md#opencode)).
 3. **Resume.** After a reboot or a core restart, herdr-core gives the terminal a new shell.
    Its rc file checks, without starting anything, that a session is remembered and that it
    wasn't started by hand from another shell, then asks `revive.mjs check`. The terminal's

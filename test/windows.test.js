@@ -595,6 +595,23 @@ test("pi's extension on Windows is a file that loads the mod's, and only that fi
   assert.equal(readFileSync(target, "utf8"), "// mine\n");
 });
 
+test("OpenCode's TUI plugin on Windows is a file that loads the mod's, and only that file is taken out", WINDOWS_ONLY, () => {
+  const w = winHome();
+  mkdirSync(join(w.home, ".config", "opencode"), { recursive: true });
+  writeFileSync(join(w.home, ".config", "opencode", "cli.json"), JSON.stringify({ plugins: ["./herdr-opencode"] }) + "\n");
+  w.run("install", "--no-shell");
+  const target = join(w.home, ".config", "opencode", "revive-opencode", "tui.js");
+  const stub = readFileSync(target, "utf8");
+  assert.match(stub.split("\n")[0], /herdr-revive: OpenCode TUI plugin/);
+  assert.ok(stub.includes(JSON.stringify(pathToFileURL(resolve("mods/revive/opencode/tui.js")).href)));
+  assert.deepEqual(JSON.parse(readFileSync(join(w.home, ".config", "opencode", "cli.json"), "utf8")).plugins, ["./herdr-opencode", "./revive-opencode"]);
+  assert.equal(JSON.parse(w.run("doctor")).opencode, true);
+  assert.match(w.run("install", "--no-shell"), /Nothing to change/);
+  w.run("uninstall");
+  assert.ok(!existsSync(target));
+  assert.deepEqual(JSON.parse(readFileSync(join(w.home, ".config", "opencode", "cli.json"), "utf8")).plugins, ["./herdr-opencode"]);
+});
+
 test("a CLI is found on Windows' PATH by its PATHEXT name", WINDOWS_ONLY, () => {
   const w = winHome();
   const bin = join(w.home, "bin");

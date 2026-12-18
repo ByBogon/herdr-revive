@@ -593,6 +593,26 @@ export const AGENTS = {
     // never: tools run without asking. Anything other than Muse's asking modes is left out.
     unattended: { "--approval-mode": unless("untrusted", "on-request") },
   },
+  // OpenCode 2.6.3, checked on macOS: sessions are recorded by its TUI plugin
+  // (mods/revive/opencode/tui.js); the local TUI selects one root session in
+  // its pane. `--session <id>` resumes it, while the built-in `/fork` (or the
+  // server API) copies it; there is no fork subcommand on the command line.
+  // `--auto` lifts approvals and is dropped from an automatic resume.
+  opencode: {
+    name: "OpenCode",
+    bin: "opencode",
+    apps: ["opencode"],
+    argv0Only: true,
+    resume: (id, flags) => ["opencode", ...flags, "--session", id],
+    fork: null,
+    oneShot: opencodeOneShot,
+    carry: {
+      "--auto": 0,
+    },
+    unattended: {
+      "--auto": true,
+    },
+  },
 };
 
 const GROK_BATCH_FLAGS = new Set(["--single", "--print", "--prompt-file", "--prompt-json", "--output-format"]);
@@ -649,6 +669,24 @@ function museOneShot(args) {
     if (MUSE_VALUE_FLAGS.has(word)) { i++; continue; }
     if (word.startsWith("-")) continue;
     return MUSE_COMMANDS.has(word);
+  }
+  return false;
+}
+
+/** OpenCode's subcommands that run once and quit (`mini` is interactive, though it has no TUI plugin). */
+const OPENCODE_COMMANDS = new Set([
+  "help", "upgrade", "update", "uninstall", "acp", "api", "debug", "auth", "mcp", "plugin", "models",
+  "stats", "run", "session", "service", "reload", "machine", "pair", "serve",
+]);
+// OpenCode's options with a value can come before a subcommand: skip their values.
+const OPENCODE_VALUE_FLAGS = new Set(["--server", "--session", "-s", "--prompt", "-p", "--log-level"]);
+function opencodeOneShot(args) {
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (word === "--") return false;
+    if (OPENCODE_VALUE_FLAGS.has(word)) { i++; continue; }
+    if (word.startsWith("-")) continue;
+    return OPENCODE_COMMANDS.has(word);
   }
   return false;
 }
