@@ -16,7 +16,7 @@ child.execFile = () => assert.fail("unexpected command");
 child.execFile[promisify.custom] = async (bin, args, options) => {
   if (bin === "hc-test") return { stdout: JSON.stringify(args[0] === "ls" ? { terminals: [terminal] } : terminal) };
   assert.equal(bin, "ps-test");
-  assert.equal(options.env.REVIVE_PIDS, "800,801");
+  assert.equal(options.env.REVIVE_PIDS, "", "full table, to find a wrapped agent's child");
   probed = true;
   const rows = process.env.TEST_FOREGROUND === "live" ? [{ p: 801, pp: 800, s: "2026-01-01T00:00:00Z", c: "codex.exe" }] : [];
   return { stdout: JSON.stringify(rows) };

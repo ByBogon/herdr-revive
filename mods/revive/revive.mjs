@@ -156,13 +156,32 @@ async function listTerminals({ localOnly = false } = {}) {
  * shell running a script or a command keeps it, the terminal's own program
  * too (`fish -ic 'claude --resume …'` runs the agent as its child).
  */
-function liveAgent(t) {
+const wrappedAgent = (procs, fgPid) =>
+  [...(procs ?? [])].map(([, p]) => (p.ppid === fgPid ? agentKey(null, p.argv) : null)).find(Boolean) ?? null;
+
+function liveAgent(t, procs = null) {
   const fg = t.foreground;
   if (!fg?.argv) return null;
-  return agentKey(null, fg.argv) ?? (fg.pid && !promptShell(fg.argv) ? agentKey(t.status?.app) : null);
+  return agentKey(null, fg.argv) ?? (fg.pid && !promptShell(fg.argv) ? agentKey(t.status?.app) ?? wrappedAgent(procs, fg.pid) : null);
 }
 
 // ── hooks ───────────────────────────────────────────────────────────────────
+
+/**
+ * Codex starts internal threads (memory consolidation, and the like) in the
+ * same terminal with no rollout of their own. Their SessionStart must not
+ * replace the interactive session on record; wait a moment for the rollout to
+ * appear, in case the hook runs before the file is created.
+ */
+export async function rolloutWritten(path, waitMs = Number(process.env.REVIVE_ROLLOUT_MS ?? 3000)) {
+  if (!path || typeof path !== "string" || !isAbsolute(path)) return false;
+  const until = Date.now() + Math.max(0, Number(waitMs) || 0);
+  for (; !existsSync(path);) {
+    if (Date.now() >= until) return false;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, Math.max(1, until - Date.now()))));
+  }
+  return true;
+}
 
 async function readStdin() {
   if (process.stdin.isTTY) return {};
@@ -291,7 +310,8 @@ async function hook(args = []) {
   const recordsSession = event === "SessionStart" || agyStop;
   // A headless Grok resume can report the same id at both ends. Keep the
   // interactive record when that batch process starts or exits.
-  if ((recordsSession || (event === "SessionEnd" && key === "grok")) && isOneShot(key, argv)) return skip("a one-shot run");
+  if ((recordsSession || (event === "SessionEnd" && key === "grok")) && isOneShot(key, argv, process.env)) return skip("a one-shot run");
+  if (recordsSession && AGENTS[key]?.rollout && !(await rolloutWritten(payload.transcript))) return skip("a thread with no rollout");
 
   if (recordsSession) {
     if (!key) return skip(`no known agent in ${JSON.stringify(argv.slice(0, 2))}`);
@@ -469,7 +489,8 @@ async function outlived(t, pid, session, agentPid) {
   if (!now || now.state !== "live" || !pid || now.pid !== pid || !alive(now.pid)) return false;
   const rec = readRecord(now.labels);
   if (rec?.session !== session) return false;
-  return liveAgent(now) !== rec.agent || now.foreground?.pid === agentPid;
+  const procs = await processes();
+  return liveAgent(now, procs) !== rec.agent || now.foreground?.pid === agentPid;
 }
 
 // ── records read back ───────────────────────────────────────────────────────
@@ -747,10 +768,10 @@ function forkable(rec, fgPid) {
 const NATIVE = Symbol("nativeCodex");
 async function inventoryProcesses(terminals, full = false) {
   const pids = terminals.flatMap(t => [t.pid, t.foreground?.pid]).filter(Boolean);
-  const procs = pids.length ? await processes(full ? null : [...new Set(pids)]) : new Map();
+  const procs = full ? await processes() : pids.length ? await processes([...new Set(pids)]) : new Map();
   const lookup = nativeCodexLookup(vetSnapshotFolder, debug);
   for (const t of terminals) {
-    if (liveAgent(t) !== "codex" || !t.foreground.pid) continue;
+    if (liveAgent(t, procs) !== "codex" || !t.foreground.pid) continue;
     const found = lookup(t, procs.get(t.foreground.pid));
     if (found) t[NATIVE] = {
       ...found, agent: "codex", shell: t.pid, flags: [], needs: needsOf("codex", t.foreground.argv, process.env),
@@ -826,7 +847,7 @@ function currentIdentity(t, agent, rec, since) {
 
 function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot = false } = {}) {
   let rec = loadRecord(t.labels, t.address);
-  const live = procs && foregroundGone(t, procs) ? null : liveAgent(t);
+  const live = procs && foregroundGone(t, procs) ? null : liveAgent(t, procs);
   // Never attribute the previous occupant's labels to a fresh discovery.
   if (rec && live) {
     const active = currentIdentity(t, live, rec, fgSince);
@@ -874,7 +895,7 @@ function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot =
 async function list(args) {
   const focus = args.includes("--focus") ? args[args.indexOf("--focus") + 1] : null;
   const terminals = await listTerminals();
-  const procs = await inventoryProcesses(terminals);
+  const procs = await inventoryProcesses(terminals, true);
   primeOwners(terminals);
   const since = (pid) => (pid ? procs.get(pid)?.since ?? null : null);
   const entries = terminals.map((t) => describe(t, since(t.pid), focus, since(t.foreground?.pid), procs)).filter((e) => e.rec || e.address === focus);
@@ -963,7 +984,7 @@ async function captureSnapshot(name) {
   const terminals = await listTerminals({ localOnly: true });
   const entries = [];
   const gitByFolder = new Map();
-  const procs = await inventoryProcesses(terminals);
+  const procs = await inventoryProcesses(terminals, true);
   if (IS_WIN) {
     const folders = terminals.map((t) => readRecord(t.labels)?.cwd).filter((cwd) => snapshotFolder(cwd));
     winOwners([...new Set(folders.map(real).filter((cwd) => snapshotFolder(cwd)))]);
@@ -1041,10 +1062,10 @@ async function submissionRequest(id, index, token) {
 async function checkSnapshotEntry(entry) {
   const { agent, session, cwd, flags } = entry;
   const terminals = await listTerminals({ localOnly: true });
-  const table = await inventoryProcesses(terminals);
+  const table = await inventoryProcesses(terminals, true);
   let uncertain = false;
   for (const t of terminals) {
-    if (!terminalAddress(t.address) || foregroundGone(t, table) || liveAgent(t) !== agent) continue;
+    if (!terminalAddress(t.address) || foregroundGone(t, table) || liveAgent(t, table) !== agent) continue;
     const since = table.get(t.foreground?.pid)?.since;
     const rec = readRecord(t.labels);
     const active = currentIdentity(t, agent, rec, since);
@@ -1096,7 +1117,7 @@ async function runningStandalone(bin, pid, version) {
 
 async function worktreePreview(t, procs, id) {
   if (!terminalAddress(t.address) || t.state !== "live") throw new Error("The source terminal is no longer active.");
-  procs ??= await inventoryProcesses([t]);
+  procs ??= await inventoryProcesses([t], true);
   const since = procs.get(t.foreground?.pid)?.since;
   const { rec, state } = describe(t, procs.get(t.pid)?.since, t.address, since, procs, { forSnapshot: true });
   if (!rec || state !== "running" || !since) throw new Error("Revive couldn't verify the active source session.");
@@ -1176,9 +1197,9 @@ async function findWorktreeChild(source, folder, launchedAt) {
 
 async function liveWorktreeChild(source, folder) {
   const terminals = await listTerminals({ localOnly: true });
+  const procs = await inventoryProcesses(terminals, true);
   for (const t of terminals) {
-    if (liveAgent(t) !== "codex" || !t.foreground?.pid || vetSnapshotFolder(t.foreground.cwd ?? t.cwd) !== folder) continue;
-    const procs = await inventoryProcesses([t]);
+    if (liveAgent(t, procs) !== "codex" || !t.foreground?.pid || vetSnapshotFolder(t.foreground.cwd ?? t.cwd) !== folder) continue;
     const since = procs.get(t.foreground.pid)?.since;
     if (!since) continue;
     const { rec, state } = describe(t, procs.get(t.pid)?.since, null, since, procs, { forSnapshot: true });
@@ -1272,8 +1293,7 @@ async function recovery([action, address, key]) {
     throw new Error("Invalid recovery action.");
   }
   const terminals = await listTerminals({ localOnly: true });
-  const wrapped = terminals.some(t => t.foreground?.pid !== t.pid && promptShell(t.foreground?.argv ?? []));
-  const procs = await inventoryProcesses(terminals, wrapped);
+  const procs = await inventoryProcesses(terminals, true);
   primeOwners(terminals);
   // Recovery lists the saved record even when another conversation occupies
   // its terminal. Track the actual foreground separately for duplicate checks.
@@ -1281,7 +1301,7 @@ async function recovery([action, address, key]) {
   const records = [];
   for (const t of terminals) {
     const rec = loadRecord(t.labels, t.address);
-    const live = foregroundGone(t, procs) ? null : liveAgent(t);
+    const live = foregroundGone(t, procs) ? null : liveAgent(t, procs);
     const fgSince = procs.get(t.foreground?.pid)?.since;
     let active = live && currentIdentity(t, live, rec, fgSince);
     if (live && !active) active = live === rec?.agent ? rec.session : runningSession(t, live, fgSince)?.session;
@@ -1324,8 +1344,9 @@ async function resume(args, expected = null) {
     throw new Error("The terminal changed. Refresh and try again.");
   }
   // Herdr can show a killed agent as the foreground for a moment on Windows.
-  const fgGone = IS_WIN && terminal.foreground?.pid ? foregroundGone(terminal, await processes([terminal.foreground.pid])) : false;
-  const live = fgGone ? null : liveAgent(terminal);
+  const table = await processes();
+  const fgGone = IS_WIN && terminal.foreground?.pid ? foregroundGone(terminal, table) : false;
+  const live = fgGone ? null : liveAgent(terminal, table);
   if (live === rec.agent) throw new Error(`${AGENTS[rec.agent].name} is already running in ${t}.`);
   // Another agent, even one the terminal's own program runs: the line would be its next message.
   if (live) throw new Error(`${t} is busy with ${AGENTS[live].name}. Quit it first.`);
@@ -1333,7 +1354,7 @@ async function resume(args, expected = null) {
   if (!fgGone && fg?.pid && terminal.pid && fg.pid !== terminal.pid) {
     // A wrapper's child shell is the terminal's shell too, just as in check.
     // An unrelated shell or any other foreground program is still busy.
-    if (!idleWrappedShell(await processes(), fg, terminal.pid)) throw new Error(`${t} is busy with ${fg.argv?.[0] ?? "another program"}. Quit it first.`);
+    if (!idleWrappedShell(table, fg, terminal.pid)) throw new Error(`${t} is busy with ${fg.argv?.[0] ?? "another program"}. Quit it first.`);
   }
   // Typed into the shell in front: PowerShell's own syntax there (Windows), else POSIX sh.
   const dialect = isPowerShell(fg?.argv ?? terminal.argv ?? []) ? "pwsh" : "posix";
@@ -1355,9 +1376,13 @@ async function resume(args, expected = null) {
   // Run from inside a herdr terminal, `hc send` delivers the text as a note from
   // that terminal (`<hc from="t3">…</hc>`), which the shell can't run.
   const { HC_TERMINAL_ID: _, ...env } = process.env;
+  if (dialect === "posix") await hc(["keys", t, "ctrl+e", "ctrl+u"]).catch(() => null);
+  // Mouse tracking and color-scheme reports survive an agent killed by a signal;
+  // reset them before typing, or the shell prompt swallows or mis-splits the line.
+  const reset = dialect === "posix" ? `printf '\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?2031l'; ` : "";
   // `hc send` waits for a half-typed draft in the terminal (up to 60 s), and a
   // loaded machine is slow to start it: 10 s reports a send that still arrives.
-  try { await hc(["send", t, line], env, { timeout: 90_000 }); }
+  try { await hc(["send", t, reset + line], env, { timeout: 90_000 }); }
   catch (err) {
     if (expected) throw new Error("Could not confirm delivery. Check the terminal before retrying.");
     throw err;
@@ -1442,7 +1467,7 @@ const CODEX_UNFOUND = "Revive couldn't verify this Codex session through Herdr C
  */
 function adoption(t, procs) {
   if (readRecord(t.labels)) return null;
-  const agent = liveAgent(t);
+  const agent = liveAgent(t, procs);
   if (!agent) return null;
   const argv = t.foreground?.argv ?? [];
   // `claude -p` typed in the terminal: it answers and quits, as for the hook.

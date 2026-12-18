@@ -189,6 +189,10 @@ export function codexResumeSession(argv) {
  * `oneShot` tells a run that answers and quits (`claude -p`, `codex exec`)
  * from an interactive session, given the words after the program's name:
  * such a run has hooks too, and must not replace the session on record.
+ * `saysOneShot` decides the same from the hook's environment when the command
+ * line can't be trusted (a wrapper's argv may include the prompt).
+ * `rollout` requires the agent's transcript path to exist on disk before a
+ * SessionStart replaces the record: internal threads fire hooks with none.
  * `argv0Only` recognizes the agent by the first word of a command line only:
  * a short name like `pi` is often an argument (`ssh pi`, `vim pi`).
  * `interpreterOnly` also counts it as the second word after an interpreter
@@ -207,6 +211,7 @@ export const AGENTS = {
     end: claudeEnd,
     env: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"],
     on: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" },
+    saysOneShot: ({ CLAUDE_CODE_ENTRYPOINT: entry } = {}) => (entry ? entry.startsWith("sdk") : undefined),
     oneShot: (args) => args.some((w) => w === "-p" || w === "--print"),
     carry: {
       "--dangerously-skip-permissions": 0,
@@ -238,6 +243,7 @@ export const AGENTS = {
     end: claudeEnd,
     env: ["CODEX_HOME"],
     oneShot: codexOneShot,
+    rollout: true,
     carry: {
       "--no-daemon": 0,
       "--dangerously-bypass-approvals-and-sandbox": 0,
@@ -823,9 +829,9 @@ const argsStart = (key, argv) => {
 };
 
 /** Whether a command line runs the agent once, without a session to bring back. */
-export function isOneShot(key, argv = []) {
+export function isOneShot(key, argv = [], env = {}) {
   const agent = AGENTS[key];
-  return Boolean(agent?.oneShot?.(argv.slice(argsStart(key, argv)).map(String)));
+  return agent?.saysOneShot?.(env) ?? Boolean(agent?.oneShot?.(argv.slice(argsStart(key, argv)).map(String)));
 }
 
 const arity = (spec) => (typeof spec === "object" ? spec.arg : spec);
