@@ -202,6 +202,29 @@ test("codex: a profile, model or config value is never taken for the first messa
   assert.equal(findSession("codex", { dirs, cwd: CWD, startedMs: T0, argv: ["codex", "-p", "dev", "work"] }), A);
 });
 
+test("codex: an explicitly resumed saved conversation is matched by id in its original folder", () => {
+  const dirs = agentDirs({ HOME: home() });
+  const old = T0 - 30 * 24 * 60 * 60_000;
+  rollout(dirs, { id: A, start: old, message: "old task", written: old + 1_000 });
+  rollout(dirs, { id: C, start: old, message: null, written: old + 1_000 });
+  const other = join(home(), "elsewhere");
+  const find = (argv, extra = {}) => findSession("codex", { dirs, cwd: CWD, startedMs: T0, argv, ...extra });
+  assert.equal(find(["codex", "resume", "--no-daemon", A]), A);
+  assert.equal(find(["codex", "resume", A]), A);
+  assert.equal(find(["node", "/npm/codex/bin/codex.js", "resume", "--no-daemon", A]), A, "npm launcher");
+  assert.equal(find(["codex", "resume", "--no-daemon", A.toUpperCase()]), A, "canonical id");
+  assert.equal(find(["codex", "resume", "--no-daemon", A], { startedMs: null }), A, "no start window for an explicit id");
+  assert.equal(find(["codex", "resume", "--no-daemon", B]), null, "no saved conversation");
+  assert.equal(find(["codex", "resume", "--no-daemon", C]), null, "a rollout without a message");
+  assert.equal(find(["codex", "resume", "--last"]), null, "no explicit id");
+  assert.equal(find(["codex", "resume"]), null);
+  // The saved conversation must be in the folder the live process runs in.
+  assert.equal(find(["codex", "resume", "--no-daemon", A], { cwd: other }), null);
+  const mismatched = agentDirs({ HOME: home() });
+  rollout(mismatched, { id: A, cwd: other, start: old, message: "other folder" });
+  assert.equal(findSession("codex", { dirs: mismatched, cwd: CWD, startedMs: T0, argv: ["codex", "resume", "--no-daemon", A] }), null);
+});
+
 test("codex: the prompt on the command line, and none when it can't be told", () => {
   assert.equal(codexPrompt(["codex", "fix it"]), "fix it");
   assert.equal(codexPrompt(codexArgv("fix it")), "fix it");

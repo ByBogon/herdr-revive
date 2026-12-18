@@ -59,8 +59,12 @@ record after it stops. Revive preserves any older record on the terminal.
   terminal, foreground Codex process, working folder and local conversation
   with a message. It depends on the private state format in Core 0.1.23.
 - Without either record, Revive can still match a unique prompt passed on
-  the command line to a rollout created in that folder since startup. This
-  fallback cannot follow a later `/new` or `/resume`.
+  the command line to a rollout created in that folder since startup. It can
+  also match an explicit `codex resume <id>` to the saved conversation with
+  that id when the live process runs in the conversation's working folder.
+  Either fallback offers **Remember** in the dialog and through
+  `revive.mjs adopt`. Neither can follow a later `/new` or `/resume` typed
+  inside Codex.
 - Codex 0.163.0 reports `SessionEnd` with reason `other`. The daemon may
   send it only when it stops. A remembered session can appear as
   *Interrupted* after `/quit`. Turn off **Auto** for that terminal to
