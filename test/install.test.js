@@ -465,6 +465,11 @@ test("an OpenCode plugin file placed by something else is left alone", POSIX_HAR
   assert.match(r.stderr, /not Revive's OpenCode plugin; Revive won't replace it/);
   assert.equal(readFileSync(plugin, "utf8"), "// mine\n");
   assert.deepEqual(JSON.parse(readFileSync(cli, "utf8")).plugins, ["./herdr-opencode"], "no entry for a file Revive didn't make");
+  const original = JSON.stringify({ plugins: ["./herdr-opencode", "./revive-opencode"] });
+  writeFileSync(cli, original);
+  run("uninstall", "--no-shell");
+  assert.equal(readFileSync(cli, "utf8"), original);
+  assert.equal(readFileSync(plugin, "utf8"), "// mine\n");
   assert.equal(JSON.parse(run("doctor")).opencode, false);
 });
 

@@ -2429,6 +2429,8 @@ function syncOpencode(remove) {
   let linked = false;
   if (remove) {
     linked = linkOpencodePlugin(true);
+    // A different plugin can occupy the same configured path.
+    if (!linked && lstatSync(opencodePlugin(), { throwIfNoEntry: false })) return { changed: [] };
     if (linked) { try { rmdirSync(opencodePluginDir()); } catch { /* not empty or gone */ } }
   } else {
     // Refuse to add the entry while another tool's file sits at our path.

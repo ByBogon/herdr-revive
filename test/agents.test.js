@@ -391,7 +391,13 @@ test("OpenCode is known by its command line and its report, only as the program 
   assert.equal(agentKey(null, ["opencode-dev"]), null);
 });
 
-test("OpenCode carries only --auto, and leaves it out unattended", () => {
+test("OpenCode keeps its private server and drops --auto unattended", () => {
+  const flags = carriedFlags("opencode", ["opencode", "--standalone", "--auto"]);
+  assert.deepEqual(flags, ["--standalone", "--auto"]);
+  assert.deepEqual(command({ agent: "opencode", session: OPENCODE_ID, flags }, "resume", { unattended: true }),
+    ["opencode", "--standalone", "--session", OPENCODE_ID]);
+  assert.deepEqual(carriedFlags("opencode", ["opencode", "--", "--auto"]), []);
+  assert.deepEqual(carriedFlags("opencode", ["opencode", "--prompt", "--auto"]), []);
   assert.deepEqual(
     carriedFlags("opencode", ["opencode", "--auto", "--session", "ses_old", "--continue", "fix it"]),
     ["--auto"],

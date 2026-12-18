@@ -3,6 +3,7 @@
 // process and follows the selected root session.
 
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -115,6 +116,15 @@ test("records the selected root session and its folder, not a child session", as
   assert.equal(end.cwd, "/other");
 });
 
+test("updates the recorded directory when it arrives after creation", async (t) => {
+  const oc = await load(t);
+  oc.state.route = { type: "session", sessionID: ID };
+  oc.emit({ type: "session.created", data: { sessionID: ID } });
+  oc.emit({ type: "session.updated", data: { info: { id: ID, directory: "/project" } } });
+  await oc.close();
+  assert.equal(oc.log().at(-2)[1].cwd, "/project");
+});
+
 test("leaving the session route forgets the active session", async (t) => {
   const oc = await load(t);
   oc.state.sessions.set(ID, { id: ID, directory: "/w" });
@@ -173,12 +183,25 @@ test("a clean exit queues SessionEnd behind a pending SessionStart", async (t) =
   assert.deepEqual(oc.log().map(([, p]) => p.hook_event_name), ["SessionStart", "SessionEnd"]);
 });
 
+test("the plugin preserves default signal termination", { skip: process.platform === "win32" }, () => {
+  for (const signal of ["SIGTERM", "SIGHUP"]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import plugin from "./mods/revive/opencode/tui.js";
+      plugin.setup({});
+      setTimeout(() => process.exit(1), 500);
+      process.kill(process.pid, "${signal}");
+    `], { env: { ...process.env, HC_TERMINAL_ID: "t1" } });
+    assert.equal(result.signal, signal, result.stderr.toString());
+  }
+});
+
 test("ended by a signal keeps the session", async (t) => {
   for (const signal of ["SIGTERM", "SIGHUP"]) {
     const oc = await load(t);
     oc.state.sessions.set(ID, { id: ID, directory: "/w" });
     oc.state.route = { type: "session", sessionID: ID };
     await oc.waitFor(() => oc.log().length === 1);
+    process.once(signal, () => {});
     process.emit(signal, signal);
     await oc.close();
     assert.deepEqual(oc.log().map(([, p]) => p.hook_event_name), ["SessionStart"], signal);

@@ -607,6 +607,7 @@ export const AGENTS = {
     fork: null,
     oneShot: opencodeOneShot,
     carry: {
+      "--standalone": 0,
       "--auto": 0,
     },
     unattended: {
@@ -887,6 +888,11 @@ export function carriedFlags(key, argv = []) {
   const out = [];
   for (let i = argsStart(key, argv); i < argv.length; i++) {
     const word = String(argv[i]);
+    if (key === "opencode") {
+      // A prompt or positional argument must never enable automatic approvals.
+      if (word === "--") break;
+      if (OPENCODE_VALUE_FLAGS.has(word)) { i++; continue; }
+    }
     const eq = word.indexOf("=");
     if (word.startsWith("--") && eq > 0 && own(carry, word.slice(0, eq))) {
       const spec = carry[word.slice(0, eq)];

@@ -73,7 +73,15 @@ function setup(api) {
   let pending = 0;
   const sessions = new Map();
   const deleted = new Set();
-  const onSignal = () => { signalled = true; };
+  const onSignal = (signal) => {
+    signalled = true;
+    // Installing a listener suppresses default termination. Restore it when
+    // OpenCode has no shutdown handler of its own.
+    if (process.listenerCount(signal) === 1) {
+      process.off(signal, onSignal);
+      process.kill(process.pid, signal);
+    }
+  };
   // Before OpenCode's own handlers: if one of them disposes the plugin, the
   // signal is already noted and the session is kept.
   for (const signal of SIGNALS) process.prependListener(signal, onSignal);
@@ -98,11 +106,9 @@ function setup(api) {
   }
 
   function startOrKeep(root, session) {
-    const cwd = typeof session?.directory === "string" && session.directory ? session.directory : process.cwd();
-    if (active?.id === root) {
-      active.cwd = cwd;
-      return;
-    }
+    const directory = typeof session?.directory === "string" && session.directory;
+    if (active?.id === root && (!directory || active.cwd === directory)) return;
+    const cwd = directory || process.cwd();
     active = { id: root, cwd };
     enqueue({
       hook_event_name: "SessionStart",
@@ -145,7 +151,7 @@ function setup(api) {
     if (!event || !data) return;
     const id = data.sessionID ?? data.info?.id;
     if (event.type === "session.created" && typeof data.sessionID === "string") {
-      sessions.set(data.sessionID, { id: data.sessionID, parentID: data.parentID });
+      sessions.set(data.sessionID, { id: data.sessionID, parentID: data.parentID, directory: data.directory });
     } else if (event.type === "session.updated" && data.info && typeof data.info.id === "string") {
       sessions.set(data.info.id, data.info);
     } else if (event.type === "session.deleted" && typeof id === "string") {
