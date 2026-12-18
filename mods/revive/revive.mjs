@@ -4,8 +4,9 @@
 //
 //   revive.mjs hook [--agent K]   an agent's SessionStart and SessionEnd (Claude Code, Codex,
 //                                 Droid, Cursor, Copilot CLI, Antigravity CLI, Muse's through
-//                                 its plugin, pi's through pi/revive.ts and omp's through
-//                                 omp/revive.ts): remember the session on its terminal, or forget it
+//                                 its plugin, pi's through pi/revive.ts, omp's through
+//                                 omp/revive.ts and OpenCode's through opencode/tui.js):
+//                                 remember the session on its terminal, or forget it
 //   revive.mjs check --shell PID  from the shell's rc file: print the commands that
 //                                 resume a session lost to a restart, or nothing
 //   revive.mjs failed             the resume printed by `check` gave up at once
@@ -25,7 +26,7 @@
 //                                 sessions nobody recorded (started before Revive
 //                                 was installed, or with hooks off), or only T's; --dry-run says what
 //                                 it would write
-//   revive.mjs install [--zsh] [--bash] [--no-shell] [--no-codex] [--no-pi] [--no-omp] [--no-droid] [--no-cursor] [--no-copilot] [--no-agy] [--no-muse]
+//   revive.mjs install [--zsh] [--bash] [--no-shell] [--no-codex] [--no-pi] [--no-omp] [--no-droid] [--no-cursor] [--no-copilot] [--no-agy] [--no-muse] [--no-opencode]
 //   revive.mjs uninstall
 //   revive.mjs doctor             what is installed, as JSON
 //   revive.mjs messages [set [--pre TEXT] [--post TEXT] [--post-on on|off] [--reset pre|post]]
@@ -37,7 +38,7 @@
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, renameSync, realpathSync, readlinkSync, rmSync, statSync, lstatSync, symlinkSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, renameSync, realpathSync, readlinkSync, rmSync, rmdirSync, statSync, lstatSync, symlinkSync, chmodSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, win32 } from "node:path";
@@ -1630,6 +1631,18 @@ const EXTENSIONS = {
 const EXTENSION_AGENTS = Object.keys(EXTENSIONS);
 const extensionPath = (key) => join(EXTENSIONS[key].dir(), "extensions", "herdr-revive.ts");
 const isExtension = (key, path) => readText(path).includes(EXTENSIONS[key].marker);
+// OpenCode keeps TUI-only plugins in cli.json (`plugins`, not opencode.json's
+// server `plugin` key). Its local TUI process loads this link, with Herdr's
+// terminal environment; the shared background service can't attribute panes.
+const opencodeDir = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
+const opencodePluginDir = () => join(opencodeDir(), "revive-opencode");
+const opencodePlugin = () => join(opencodePluginDir(), "tui.js");
+const opencodeCli = () => join(opencodeDir(), "cli.json");
+const OPENCODE_SOURCE = join(dirname(ENGINE), "opencode", "tui.js");
+const OPENCODE_MARKER = "herdr-revive: OpenCode TUI plugin";
+const OPENCODE_ENTRY = "./revive-opencode";
+const opencodeStub = () => `// ${OPENCODE_MARKER} (Windows: a file that loads it, since making a link needs administrator rights)\nexport { default } from ${JSON.stringify(pathToFileURL(OPENCODE_SOURCE).href)};\n`;
+const isOpencodePlugin = (path) => readText(path).includes(OPENCODE_MARKER);
 const factoryDir = () => agentDirs({ ...process.env, HOME: homedir(), USERPROFILE: homedir() }).factory;
 const cursorDir = () => agentDirs({ ...process.env, HOME: homedir(), USERPROFILE: homedir() }).cursor;
 const copilotHooks = () => join(copilotDir(), "hooks", "herdr-revive.json");
@@ -2270,6 +2283,23 @@ async function install(args, remove = false) {
       }
     } catch (err) { warnings.push(`Couldn't ${remove ? "remove" : "install"} the Muse plugin: ${String(err?.stderr || err?.message || err).trim().split("\n")[0]}`); }
   }
+  // OpenCode: its TUI loads global plugins listed in cli.json. The folder
+  // itself is the "installed" signal, as with Claude Code and Codex; an
+  // invalid cli.json is skipped like any other agent's JSON file.
+  if (!args.includes("--no-opencode") && existsSync(opencodeDir())) {
+    try {
+      const result = syncOpencode(remove);
+      changed.push(...result.changed);
+      if (result.note) notes.push(result.note);
+      if (result.warning) warnings.push(result.warning);
+    } catch (err) {
+      if (err instanceof InvalidJson) {
+        notes.push(`Skipped OpenCode: ${tilde(err.path)} is not valid JSON; fix it and run ${remove ? "uninstall" : "install"} again.`);
+      } else {
+        warnings.push(err.message);
+      }
+    }
+  }
   if (!args.includes("--no-shell")) {
     const kindOf = (rc) => Object.keys(RC).find((k) => RC[k]() === rc) ?? null;
     for (const rc of remove ? ALL_RC() : shells(args).map((s) => RC[s]()).filter(Boolean)) {
@@ -2364,6 +2394,57 @@ function linkExtension(key, remove, win = IS_WIN) {
  */
 const extensionStub = (key) => `// ${EXTENSIONS[key].marker} (Windows: a file that loads it, since making a link needs administrator rights)\nexport { default } from ${JSON.stringify(pathToFileURL(EXTENSIONS[key].source).href)};\n`;
 
+/** Links OpenCode's TUI plugin, or takes out the link Revive made. */
+function linkOpencodePlugin(remove, win = IS_WIN) {
+  const target = opencodePlugin();
+  const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+  if (remove) {
+    if (win && readText(target) === opencodeStub()) { rmSync(target); return true; }
+    if (!lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() || real(target) !== real(OPENCODE_SOURCE)) return false;
+    rmSync(target);
+    return true;
+  }
+  if (isOpencodePlugin(target)) return false;
+  const existing = lstatSync(target, { throwIfNoEntry: false });
+  if (existing?.isSymbolicLink() && !existsSync(target)) {
+    throw new Error(`${target} is a dangling symlink to ${JSON.stringify(readlinkSync(target))}; Revive can't verify that it owns this OpenCode plugin and won't replace it. Check its destination; if it is a stale Revive link, remove only this symlink and run revive.mjs install again.`);
+  }
+  if (existing) throw new Error(`${target} is not Revive's OpenCode plugin; Revive won't replace it.`);
+  mkdirSync(dirname(target), { recursive: true });
+  if (win) writeFileSync(target, opencodeStub());
+  else symlinkSync(OPENCODE_SOURCE, target);
+  return true;
+}
+
+/** Installs or removes OpenCode's plugin link and its entry in cli.json. */
+function syncOpencode(remove) {
+  const file = opencodeCli();
+  const doc = readJson(file);
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error(`${tilde(file)} isn't a JSON object; fix it and run ${remove ? "uninstall" : "install"} again.`);
+  if (doc.plugins !== undefined && !Array.isArray(doc.plugins)) throw new Error(`${tilde(file)}: plugins is not an array; fix it and run ${remove ? "uninstall" : "install"} again.`);
+  const before = Array.isArray(doc.plugins) ? doc.plugins : [];
+  const after = remove
+    ? before.filter((entry) => entry !== OPENCODE_ENTRY)
+    : before.includes(OPENCODE_ENTRY) ? before : [...before, OPENCODE_ENTRY];
+  let linked = false;
+  if (remove) {
+    linked = linkOpencodePlugin(true);
+    // A different plugin can occupy the same configured path.
+    if (!linked && lstatSync(opencodePlugin(), { throwIfNoEntry: false })) return { changed: [] };
+    if (linked) { try { rmdirSync(opencodePluginDir()); } catch { /* not empty or gone */ } }
+  } else {
+    // Refuse to add the entry while another tool's file sits at our path.
+    try { linked = linkOpencodePlugin(false); }
+    catch (err) { return { changed: [], warning: err.message }; }
+  }
+  const changed = [];
+  if (linked) changed.push(opencodePlugin());
+  if (JSON.stringify(before) !== JSON.stringify(after) || (doc.plugins === undefined && !remove)) {
+    if (save(file, JSON.stringify({ ...doc, plugins: after }, null, 2) + "\n")) changed.push(file);
+  }
+  return { changed, note: !remove && changed.length ? "OpenCode loads the plugin the next time it starts." : null };
+}
+
 export function doctorReport() {
   const safe = (fn) => { try { return fn(); } catch { return false; } };
   // Per agent: true or false, or null for an agent that isn't installed.
@@ -2378,6 +2459,10 @@ export function doctorReport() {
     ...Object.fromEntries(EXTENSION_AGENTS.map((key) => [key, existsSync(EXTENSIONS[key].dir()) ? safe(() => isExtension(key, extensionPath(key))) : null])),
     // A short wait: the panel asks for this on every refresh.
     muse: musePresent() ? safe(() => Boolean(museState(5_000)?.trusted)) : null,
+    opencode: existsSync(opencodeDir()) ? safe(() => {
+      const plugins = readJson(opencodeCli()).plugins;
+      return isOpencodePlugin(opencodePlugin()) && Array.isArray(plugins) && plugins.includes(OPENCODE_ENTRY);
+    }) : null,
     shell: Object.fromEntries(Object.entries(RC).map(([s, rc]) => [s, safe(() => { const f = rc(); return Boolean(f) && readText(f).includes(BEGIN); })])),
   };
   // Windows: whether PowerShell runs a profile at all (see executionPolicy).

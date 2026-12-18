@@ -17,6 +17,7 @@ dialog. For version-specific behavior, see [Limits](#limits).
 | Antigravity CLI (`agy`) | experimental (tested with agy 1.5.13 on Windows) | `agy --conversation <id>` | no fork | hooks |
 | Grok CLI (`grok`) | experimental (tested with grok 1.0.92 on macOS) | `grok --resume <id>` | `grok --resume <id> --fork-session` | Claude Code's hooks |
 | Muse (`muse`) | experimental (tested with muse 1.4.24 on macOS; not on Windows) | `muse resume <id>` | no fork | plugin |
+| [OpenCode](https://opencode.ai) (`opencode`) | experimental (tested with OpenCode 2.6.3 on macOS in standalone mode) | `opencode --session <id>` | no fork (use `/fork` inside) | TUI plugin |
 
 ## Limits
 
@@ -195,6 +196,38 @@ flags, `--session`/`--fork` or how it ends on a signal.
   terminal's foreground shows; both names count, only as the program itself.
 - A running Muse session started before Revive was installed is not found from its files:
   `muse sessions --json` lists no process ids. It records itself at its next start.
+
+### OpenCode
+
+- OpenCode has no session hook files. Its local TUI plugin
+  (`mods/revive/opencode/tui.js`) records the root session selected in this terminal.
+  It runs in the TUI process, which has Herdr's `HC_TERMINAL_ID`. It is not used by
+  `opencode mini`, `opencode run` or a server plugin: the shared background service
+  (`opencode serve --service`) starts from the first terminal and carries its
+  environment, so it can't tell which terminal owns a session.
+- A selected child session resolves to its root through `parentID`; subagent sessions
+  aren't recorded in place of the root.
+- Leaving the session route or closing the TUI cleanly sends
+  `SessionEnd` with reason `prompt_input_exit`, which forgets the record. Switching
+  roots replaces the record with a new `SessionStart`. SIGTERM and SIGHUP (a reboot, a core
+  restart or a kill) skip `SessionEnd`, so the session stays remembered.
+- `opencode --session <id>` resumes the conversation. OpenCode session IDs look like
+  `ses_…` and are kept as opaque IDs. Revive keeps `--standalone` so a private server
+  stays private. `--auto` is carried into a resume started from
+  the dialog and left out of an automatic resume.
+- No fork from the dialog: OpenCode has no fork CLI flag. Use `/fork` inside the
+  session. The server API's fork endpoint exists, but Revive doesn't call it.
+- Sessions started before the plugin was installed (or before OpenCode was restarted
+  after installation) are not recorded and have no **Remember** action. Snapshots
+  don't support OpenCode's session IDs yet.
+- `install` links the plugin into `~/.config/opencode/revive-opencode/tui.js` and adds
+  `./revive-opencode` to the `plugins` array of `~/.config/opencode/cli.json`. It leaves
+  `opencode.json` (and server plugins) untouched. The plugin loads the next time
+  OpenCode starts.
+- Tested with OpenCode 2.6.3 and herdr-core 0.1.23 on macOS. In standalone mode,
+  SIGTERM preserved the record, and stopping and starting a separate test core
+  restored the conversation automatically. Both `/exit` and Ctrl+C cleared the
+  record. A full machine reboot and shared-service recovery remain unverified.
 
 ### Antigravity CLI
 

@@ -90,6 +90,7 @@ Each agent is set up only when it looks installed:
   in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`.
 - Antigravity CLI: the `agy` CLI is on `PATH`, in `~/.local/bin`, or (on Windows) in
   `~\AppData\Local\agy\bin`.
+- OpenCode: `~/.config/opencode` exists (or the folder `XDG_CONFIG_HOME` names).
 
 | Agent | What it adds |
 | --- | --- |
@@ -103,9 +104,10 @@ Each agent is set up only when it looks installed:
 | Antigravity CLI | A `revive` group running `SessionStart` and `Stop` in `~/.gemini/config/hooks.json` (with 30 s timeout). Other groups in the file stay intact, and `~/.gemini` alone does not count without `agy`. |
 | Grok | The compatibility hooks in `~/.claude/settings.json` when the Grok CLI is installed. Claude Code shares this file unless it uses `CLAUDE_CONFIG_DIR`. |
 | Muse | A plugin bundle, `herdr-revive`, written into `mods/revive/muse-plugin/`, then `muse plugins install … --scope user` and `muse plugins approve herdr-revive`. Muse runs the hooks from a copy in its own cache with a reduced PATH, so the two hook scripts name the engine, node and `hc` by the full paths `install` found (falling back to PATH if node or `hc` has moved since). `install` notes which bundle it installed in `~/.local/state/herdr-revive/muse-plugin`: a bundle that changed (a new version, another engine path, another checkout's install since) replaces the plugin, and if Muse refuses the new one, the old one goes back. It loads only inside an hc terminal. `uninstall` runs `muse plugins remove herdr-revive --delete-data` and deletes the bundle. Muse loads it the next time a session starts. Not on Windows. |
+| OpenCode | A link from `~/.config/opencode/revive-opencode/tui.js` to `mods/revive/opencode/tui.js` (on Windows, a two-line file that loads it), and `./revive-opencode` added to the `plugins` array in `~/.config/opencode/cli.json`. The rest of `cli.json` and `opencode.json` (server plugins) stay as they are. OpenCode loads the TUI plugin the next time it starts. |
 
 Droid's, Cursor's, Copilot CLI's and Antigravity CLI's hooks run `revive.mjs hook --agent droid|cursor|copilot|agy`.
-Muse's plugin runs `revive.mjs hook --agent muse`.
+Muse's plugin and OpenCode's TUI plugin run `revive.mjs hook --agent muse|opencode`.
 
 Last, it says how many sessions already running in your Herdr terminals
 aren't remembered (the ones started before Revive was installed), and points to
@@ -137,13 +139,14 @@ How it treats your files:
   later runs keep that copy.
 - If an agent's file isn't valid JSON, that agent is skipped with a note, the file is left
   as it is, and the rest is installed.
-- An extension already at pi's or omp's path (a copy your package manager placed, say) is
-  left as it is, and `uninstall` takes out only the link `install` made.
-- A dangling extension symlink is left intact: its destination alone cannot prove
-  Revive made it. `install` reports the link and its recorded destination. Check that
-  destination; if it is a stale Revive link, remove only the symlink (not its destination)
-  and run `revive.mjs install` again. This also applies to links from older Revive installs
-  whose source folder moved or disappeared.
+- An extension already at pi's or omp's path, or a plugin file at OpenCode's path (a copy
+  your package manager placed, say), is left as it is, and `uninstall` takes out only the
+  link `install` made.
+- A dangling extension or OpenCode plugin symlink is left intact: its destination alone
+  cannot prove Revive made it. `install` reports the link and its recorded destination.
+  Check that destination; if it is a stale Revive link, remove only the symlink (not its
+  destination) and run `revive.mjs install` again. This also applies to links from older
+  Revive installs whose source folder moved or disappeared.
 - Running it again changes nothing, so it is also how you bring the hooks and the shell
   block up to date after updating Revive. The **Install** button in the dialog does the
   same.
@@ -158,8 +161,8 @@ node ~/.config/herdr-app/mods/revive/revive.mjs install --no-pi
 
 Use the first command for both POSIX shells or the second for both Windows
 PowerShell profiles. To skip integrations, pass one or more of `--no-codex`,
-`--no-pi`, `--no-omp`, `--no-droid`, `--no-cursor`, `--no-copilot`, `--no-agy`
-and `--no-muse`.
+`--no-pi`, `--no-omp`, `--no-droid`, `--no-cursor`, `--no-copilot`, `--no-agy`,
+`--no-muse` and `--no-opencode`.
 
 ## Updates
 

@@ -49,14 +49,14 @@ on Linux and Windows. Check that the dialog shows your agent and project folder.
 
 ## Supported agents
 
-Revive supports session recovery for all 10 agents below. The table shows
+Revive supports session recovery for all 11 agents below. The table shows
 which actions are available from the Revive dialog.
 
 | Agents | Resume | Fork | Remember an existing session |
 | --- | :---: | :---: | :---: |
 | Claude Code, Codex¹, Grok CLI¹ | Yes | Yes | Yes |
 | Factory Droid¹, pi¹, omp¹ | Yes | Yes | — |
-| Antigravity CLI¹, Copilot CLI¹, Cursor CLI¹, Muse¹ | Yes | — | — |
+| Antigravity CLI¹, Copilot CLI¹, Cursor CLI¹, Muse¹, OpenCode¹ | Yes | — | — |
 
 ¹ Experimental integration. See [agent compatibility](docs/agents.md) for tested versions and platform limits.
 Worktree forks have [additional requirements](docs/sessions.md#fork-into-worktree).

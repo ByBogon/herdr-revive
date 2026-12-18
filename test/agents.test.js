@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentKey, carriedFlags, attendedFlags, command, canFork, hookPayload, endAction, isOneShot, readRecord } from "../mods/revive/lib/core.js";
+import { agentKey, carriedFlags, attendedFlags, command, canFork, hookPayload, endAction, isOneShot, readRecord, validId } from "../mods/revive/lib/core.js";
 
 const ID = "5f1d6a52-8c39-4a0e-9b0d-2a7c1e9f0b11";
 
@@ -379,4 +379,79 @@ test("Grok's unattended resume only carries its strict sandbox profile", () => {
     assert.deepEqual(command(rec, "resume", { unattended: true }),
       profile === "strict" ? ["grok", "--sandbox", "strict", "--resume", ID] : ["grok", "--resume", ID]);
   }
+});
+
+const OPENCODE_ID = "ses_d77f5f535ffefGFtR0SCfZQgVN";
+
+test("OpenCode is known by its command line and its report, only as the program itself", () => {
+  assert.equal(agentKey(null, ["opencode"]), "opencode");
+  assert.equal(agentKey(null, ["/Users/me/.opencode/bin/opencode", "--auto"]), "opencode");
+  assert.equal(agentKey("opencode"), "opencode");
+  assert.equal(agentKey(null, ["vim", "opencode"]), null);
+  assert.equal(agentKey(null, ["opencode-dev"]), null);
+});
+
+test("OpenCode keeps its private server and drops --auto unattended", () => {
+  const flags = carriedFlags("opencode", ["opencode", "--standalone", "--auto"]);
+  assert.deepEqual(flags, ["--standalone", "--auto"]);
+  assert.deepEqual(command({ agent: "opencode", session: OPENCODE_ID, flags }, "resume", { unattended: true }),
+    ["opencode", "--standalone", "--session", OPENCODE_ID]);
+  assert.deepEqual(carriedFlags("opencode", ["opencode", "--", "--auto"]), []);
+  assert.deepEqual(carriedFlags("opencode", ["opencode", "--prompt", "--auto"]), []);
+  assert.deepEqual(
+    carriedFlags("opencode", ["opencode", "--auto", "--session", "ses_old", "--continue", "fix it"]),
+    ["--auto"],
+  );
+  assert.deepEqual(carriedFlags("opencode", ["opencode", "--server", "http://127.0.0.1:1", "--prompt", "hi"]), []);
+  assert.deepEqual(attendedFlags("opencode", ["--auto"]), { kept: [], dropped: ["--auto"] });
+  const rec = readRecord({
+    "revive.agent": "opencode", "revive.session": OPENCODE_ID,
+    "revive.flags": JSON.stringify(["--auto", "--session", "ses_other", "--server", "http://x"]),
+  });
+  assert.deepEqual(rec.flags, ["--auto"]);
+});
+
+test("OpenCode resumes with --session and has no fork on the command line", () => {
+  const id = OPENCODE_ID;
+  assert.deepEqual(command({ agent: "opencode", session: id, flags: ["--auto"] }), ["opencode", "--auto", "--session", id]);
+  assert.deepEqual(command({ agent: "opencode", session: id, flags: ["--auto"] }, "resume", { unattended: true }), ["opencode", "--session", id]);
+  assert.equal(command({ agent: "opencode", session: id, flags: [] }, "fork"), null);
+  assert.equal(canFork("opencode"), false);
+});
+
+test("OpenCode's SessionEnd keeps crashes and forgets a clean exit", () => {
+  assert.equal(endAction("opencode", "prompt_input_exit"), "forget");
+  assert.equal(endAction("opencode", "other"), "keep");
+  assert.equal(endAction("opencode", "clear"), "ignore");
+  assert.equal(endAction("opencode", "resume"), "ignore");
+});
+
+test("OpenCode subcommands are one-shot, its interactive flags are not", () => {
+  for (const argv of [
+    ["opencode", "run", "fix it"],
+    ["opencode", "--auto", "run", "fix it"],
+    ["opencode", "session", "list"],
+    ["opencode", "plugin", "list"],
+    ["opencode", "debug", "paths"],
+    ["opencode", "serve"],
+    ["opencode", "api", "get", "/api/info"],
+  ]) assert.equal(isOneShot("opencode", argv), true, argv.join(" "));
+  for (const argv of [
+    ["opencode"],
+    ["opencode", "--auto"],
+    ["opencode", "--session", OPENCODE_ID],
+    ["opencode", "-s", "run"],
+    ["opencode", "--continue"],
+    ["opencode", "--prompt", "fix it"],
+    ["opencode", "mini"],
+  ]) assert.equal(isOneShot("opencode", argv), false, argv.join(" "));
+});
+
+test("session ids may contain underscores for OpenCode", () => {
+  assert.equal(validId(OPENCODE_ID), true);
+  assert.equal(validId("ses_"), true);
+  assert.equal(validId("_ses"), false);
+  assert.equal(validId("ses_x/y"), false);
+  assert.equal(validId(""), false);
+  assert.equal(validId(null), false);
 });

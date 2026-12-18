@@ -137,7 +137,7 @@ test("install and uninstall touch only what they own, with backups", POSIX_HARNE
 const bareHome = (platform = "darwin") => {
   const home = mkdtempSync(join(tmpdir(), "revive-home-"));
   const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/bash", REVIVE_PLATFORM: platform };
-  delete env.CLAUDE_CONFIG_DIR; delete env.CODEX_HOME; delete env.ZDOTDIR;
+  delete env.CLAUDE_CONFIG_DIR; delete env.CODEX_HOME; delete env.ZDOTDIR; delete env.XDG_CONFIG_HOME;
   return { home, run: (...args) => execFileSync("node", [ENGINE, ...args], { encoding: "utf8", env }) };
 };
 
@@ -382,6 +382,96 @@ for (const key of ["pi", "omp"]) {
     });
   }
 }
+
+test("OpenCode's TUI plugin is linked into cli.json, and only Revive's entry is taken out", POSIX_HARNESS, () => {
+  const { home, run } = bareHome();
+  const dir = join(home, ".config", "opencode");
+  mkdirSync(dir, { recursive: true });
+  const cli = join(dir, "cli.json");
+  const opencode = join(dir, "opencode.json");
+  writeFileSync(cli, JSON.stringify({
+    $schema: "https://opencode.ai/v2/cli.json",
+    theme: { name: "opencode" },
+    plugins: ["./herdr-opencode", "@scope/other"],
+  }, null, 2) + "\n");
+  writeFileSync(opencode, '{"plugin":["./server-plugin"]}\n');
+  const link = join(dir, "revive-opencode", "tui.js");
+  assert.equal(JSON.parse(run("doctor")).opencode, false, "OpenCode exists, the plugin isn't installed");
+  assert.match(run("install", "--no-shell", "--no-codex"), /revive-opencode\/tui\.js[\s\S]*OpenCode loads the plugin the next time it starts/);
+  assert.equal(realpathSync(link), realpathSync("mods/revive/opencode/tui.js"));
+  const got = JSON.parse(readFileSync(cli, "utf8"));
+  assert.deepEqual(got.plugins, ["./herdr-opencode", "@scope/other", "./revive-opencode"]);
+  assert.equal(got.theme.name, "opencode");
+  assert.equal(got.$schema, "https://opencode.ai/v2/cli.json", "other cli settings stay");
+  assert.equal(readFileSync(opencode, "utf8"), '{"plugin":["./server-plugin"]}\n', "server plugin config is untouched");
+  assert.equal(JSON.parse(run("doctor")).opencode, true);
+  assert.match(run("install", "--no-shell", "--no-codex"), /Nothing to change/);
+  run("uninstall", "--no-shell");
+  assert.ok(!existsSync(link));
+  assert.deepEqual(JSON.parse(readFileSync(cli, "utf8")).plugins, ["./herdr-opencode", "@scope/other"]);
+  assert.equal(JSON.parse(run("doctor")).opencode, false);
+  // --no-opencode skips it.
+  run("install", "--no-shell", "--no-codex", "--no-opencode");
+  assert.ok(!existsSync(link));
+  assert.deepEqual(JSON.parse(readFileSync(cli, "utf8")).plugins, ["./herdr-opencode", "@scope/other"]);
+});
+
+test("OpenCode's cli.json is created when its folder exists and has none", POSIX_HARNESS, () => {
+  const { home, run } = bareHome();
+  const dir = join(home, ".config", "opencode");
+  mkdirSync(dir, { recursive: true });
+  run("install", "--no-shell", "--no-codex", "--no-opencode");
+  assert.ok(!existsSync(join(dir, "cli.json")), "--no-opencode leaves the folder alone");
+  run("install", "--no-shell", "--no-codex");
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "cli.json"), "utf8")).plugins, ["./revive-opencode"]);
+  assert.equal(JSON.parse(run("doctor")).opencode, true);
+  run("uninstall", "--no-shell");
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "cli.json"), "utf8")).plugins, []);
+  assert.equal(JSON.parse(run("doctor")).opencode, false);
+});
+
+test("OpenCode's cli.json that isn't JSON is left alone", POSIX_HARNESS, () => {
+  const { home, run } = bareHome();
+  const dir = join(home, ".config", "opencode");
+  mkdirSync(dir, { recursive: true });
+  const cli = join(dir, "cli.json");
+  writeFileSync(cli, "{ not json");
+  const out = run("install", "--no-shell", "--no-codex");
+  assert.match(out, /Skipped OpenCode: ~\/\.config\/opencode\/cli\.json is not valid JSON/);
+  assert.equal(readFileSync(cli, "utf8"), "{ not json");
+  assert.ok(!existsSync(join(dir, "revive-opencode")));
+  assert.equal(JSON.parse(run("doctor")).opencode, false);
+});
+
+test("without OpenCode, install leaves ~/.config/opencode alone and doctor says nothing", () => {
+  const { home, run } = bareHome();
+  assert.equal(JSON.parse(run("doctor")).opencode, null);
+  run("install", "--no-shell", "--no-codex");
+  assert.ok(!existsSync(join(home, ".config", "opencode")));
+});
+
+test("an OpenCode plugin file placed by something else is left alone", POSIX_HARNESS, () => {
+  const { home, run } = bareHome();
+  const dir = join(home, ".config", "opencode");
+  mkdirSync(join(dir, "revive-opencode"), { recursive: true });
+  const cli = join(dir, "cli.json");
+  writeFileSync(cli, JSON.stringify({ plugins: ["./herdr-opencode"] }) + "\n");
+  const plugin = join(dir, "revive-opencode", "tui.js");
+  writeFileSync(plugin, "// mine\n");
+  const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/bash", REVIVE_PLATFORM: "darwin" };
+  delete env.CLAUDE_CONFIG_DIR; delete env.CODEX_HOME; delete env.ZDOTDIR; delete env.XDG_CONFIG_HOME;
+  const r = spawnSync(process.execPath, [ENGINE, "install", "--bash", "--no-codex"], { encoding: "utf8", env });
+  assert.equal(r.status, 0);
+  assert.match(r.stderr, /not Revive's OpenCode plugin; Revive won't replace it/);
+  assert.equal(readFileSync(plugin, "utf8"), "// mine\n");
+  assert.deepEqual(JSON.parse(readFileSync(cli, "utf8")).plugins, ["./herdr-opencode"], "no entry for a file Revive didn't make");
+  const original = JSON.stringify({ plugins: ["./herdr-opencode", "./revive-opencode"] });
+  writeFileSync(cli, original);
+  run("uninstall", "--no-shell");
+  assert.equal(readFileSync(cli, "utf8"), original);
+  assert.equal(readFileSync(plugin, "utf8"), "// mine\n");
+  assert.equal(JSON.parse(run("doctor")).opencode, false);
+});
 
 test("a pi extension placed by something else is left alone", POSIX_HARNESS, () => {
   const { home, run } = bareHome();
