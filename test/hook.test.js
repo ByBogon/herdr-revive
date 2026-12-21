@@ -10,6 +10,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, exist
 import { tmpdir, uptime } from "node:os";
 import { join, resolve } from "node:path";
 import { parseProcesses, hasTranscript } from "../mods/revive/revive.mjs";
+import { claudeProject } from "../mods/revive/lib/sessions.js";
 import { hookOwner, hookPayload, needsHint, command, readRecord } from "../mods/revive/lib/core.js";
 import { POSIX_HARNESS, WINDOWS } from "./helpers/platform.js";
 
@@ -409,7 +410,7 @@ test("a pi session is resumable once its file exists", () => {
 });
 
 /** A fake `hc` with one live terminal running claude, for `revive.mjs list`. */
-function listSetup(labels) {
+function listSetup(labels, foreground = { pid: 4243, argv: ["claude"], cwd: "/w" }) {
   const dir = mkdtempSync(join(tmpdir(), "revive-list-"));
   const hc = join(dir, "hc");
   writeFileSync(hc, `#!/usr/bin/env node
@@ -417,11 +418,13 @@ const [cmd, t] = process.argv.slice(2);
 if (cmd === "ls") console.log(JSON.stringify({ terminals: [{ address: "t1" }, { address: "t2" }] }));
 else if (cmd === "get") console.log(JSON.stringify({ address: t, state: "live", pid: 4242, cwd: "/w",
   labels: ${JSON.stringify(labels)},
-  foreground: { pid: 4243, argv: ["claude"], cwd: "/w" } }));
+  foreground: ${JSON.stringify(foreground)} }));
 `);
   chmodSync(hc, 0o755);
   const config = join(dir, "config");
-  const list = (env = {}) => JSON.parse(execFileSync("node", [ENGINE, "list", "--focus", "t1"], {
+  const list = (env = {}, focus = "t1") => JSON.parse(execFileSync("node", [
+    ENGINE, "list", ...(focus ? ["--focus", focus] : []),
+  ], {
     env: { ...base, REVIVE_HC: hc, CLAUDE_CONFIG_DIR: config, ...env },
   })).entries;
   const transcript = (folder = config) => {
@@ -458,6 +461,165 @@ test("a config folder from a label is never believed", POSIX_HARNESS, () => {
   assert.equal(entry.rec.env, undefined);
   assert.deepEqual(entry.rec.needs, ["CLAUDE_CONFIG_DIR"]);
   assert.notEqual(entry.forkable, true, "the label's folder holding the session proves nothing");
+});
+
+test("stopped focused session requires matching Claude metadata", POSIX_HARNESS, (t) => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "revive-fork-")));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const state of ["lost", "interrupted", "failed"]) {
+    const extra = state === "lost" ? { "revive.shell": "9999" }
+      : state === "failed" ? { "revive.failed": "1" } : {};
+    const { list, config } = listSetup(
+      { ...remembered, "revive.cwd": cwd, ...extra },
+      { pid: 4244, argv: ["sh"], cwd },
+    );
+    const dir = join(config, "projects", claudeProject(cwd));
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, ID + ".jsonl");
+    const before = list();
+    assert.equal(before[0].state, state);
+    assert.equal(before[0].forkable, false);
+    writeFileSync(path, JSON.stringify({ sessionId: ID, cwd: "/other" }) + "\n");
+    assert.equal(list()[0].forkable, false);
+    writeFileSync(path, JSON.stringify({ sessionId: ID, cwd }) + "\n");
+    const after = list();
+    assert.equal(after[0].forkable, true);
+    assert.equal(Object.hasOwn(after[1], "forkable"), false);
+  }
+});
+
+test("stopped Codex forks require a matching rollout with a user message", POSIX_HARNESS, (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "revive-fork-codex-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "repo");
+  const home = join(root, "codex");
+  mkdirSync(cwd);
+  const dir = join(home, "sessions", "2026", "12", "21");
+  const path = join(dir, `rollout-test-${ID}.jsonl`);
+  const other = "0c8b28eb-1111-4222-8333-444455556667";
+  const { list } = listSetup(
+    { ...remembered, "revive.agent": "codex", "revive.cwd": cwd },
+    { pid: 4244, argv: ["sh"], cwd },
+  );
+  const read = () => list({ CODEX_HOME: home })[0].forkable;
+  const write = (...lines) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+  };
+  const meta = (id, folder) => ({ type: "session_meta", payload: { id, cwd: folder } });
+  const message = { type: "event_msg", payload: { type: "user_message", message: "try this private prompt" } };
+  assert.equal(read(), false, "no rollout");
+  write(meta(ID, cwd));
+  assert.equal(read(), false, "metadata without a message");
+  write(meta(ID, cwd), message);
+  assert.equal(read(), true);
+  assert.ok(!JSON.stringify(list({ CODEX_HOME: home })).includes("try this private prompt"));
+  rmSync(path);
+  assert.equal(read(), false, "deleted rollout");
+  write(meta(other, cwd), message);
+  assert.equal(read(), false, "wrong session id");
+  write(meta(ID, join(root, "elsewhere")), message);
+  assert.equal(read(), false, "wrong folder");
+});
+
+test("stopped fork verification uses local metadata for pi, omp and Droid", POSIX_HARNESS, (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "revive-fork-ext-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "repo");
+  const home = join(root, "home");
+  mkdirSync(cwd);
+  const foreground = { pid: 4244, argv: ["sh"], cwd };
+  for (const agent of ["pi", "omp", "droid"]) {
+    const { list } = listSetup({ ...remembered, "revive.agent": agent, "revive.cwd": cwd }, foreground);
+    const read = () => list({ HOME: home, USERPROFILE: home })[0].forkable;
+    assert.equal(read(), false, `${agent}: no local file`);
+    const dir = agent === "droid"
+      ? join(home, ".factory", "sessions", cwd.replace(/[^A-Za-z0-9]/g, "-"))
+      : join(home, "." + agent, "agent", "sessions", "--" + cwd.slice(1).replaceAll("/", "-") + "--");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, agent === "droid" ? `${ID}.jsonl` : `test_${ID}.jsonl`);
+    const line = agent === "droid" ? { type: "meta", sessionId: ID, cwd } : { type: "session", id: ID, cwd };
+    writeFileSync(path, JSON.stringify(line) + "\n");
+    assert.equal(read(), true, agent);
+    rmSync(path);
+    assert.equal(read(), false, `${agent}: removed`);
+  }
+});
+
+test("stopped extension fork checks ignore transcript labels without local metadata", POSIX_HARNESS, (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "revive-fork-label-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "repo");
+  const home = join(root, "home");
+  mkdirSync(cwd);
+  const foreground = { pid: 4244, argv: ["sh"], cwd };
+  for (const agent of ["pi", "omp"]) {
+    const missing = join(root, `${agent}-missing.jsonl`);
+    const { list } = listSetup(
+      { ...remembered, "revive.agent": agent, "revive.cwd": cwd, "revive.transcript": missing },
+      foreground,
+    );
+    assert.equal(list({ HOME: home, USERPROFILE: home })[0].forkable, false);
+    writeFileSync(missing, "{}\n");
+    assert.equal(list({ HOME: home, USERPROFILE: home })[0].forkable, false);
+  }
+});
+
+test("stopped fork verification is unknown for Grok and opaque IDs and absent when unsupported", POSIX_HARNESS, (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "revive-fork-unknown-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "repo");
+  const home = join(root, "home");
+  mkdirSync(cwd);
+  const foreground = { pid: 4244, argv: ["sh"], cwd };
+  const entry = (labels) => listSetup(labels, foreground).list({ HOME: home, USERPROFILE: home })[0];
+  assert.equal(entry({ ...remembered, "revive.agent": "grok", "revive.cwd": cwd }).forkable, null);
+  assert.equal(entry({ ...remembered, "revive.cwd": cwd, "revive.session": "legacy-session-1" }).forkable, null);
+  const copilot = entry({ ...remembered, "revive.agent": "copilot", "revive.cwd": cwd });
+  assert.equal(Object.hasOwn(copilot, "forkable"), false);
+
+  const { list } = listSetup({ ...remembered, "revive.agent": "grok", "revive.cwd": cwd }, foreground);
+  const unfocused = list({ HOME: home, USERPROFILE: home }, null);
+  assert.ok(unfocused.length >= 2);
+  for (const row of unfocused) assert.equal(Object.hasOwn(row, "forkable"), false);
+  const noRecord = listSetup({}, foreground).list({ HOME: home, USERPROFILE: home })
+    .find((row) => row.address === "t1");
+  assert.equal(noRecord.rec, null);
+  assert.equal(Object.hasOwn(noRecord, "forkable"), false);
+});
+
+test("stopped fork verification refuses unsafe folders and unmet launch needs", POSIX_HARNESS, (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "revive-fork-blocked-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "repo");
+  const home = join(root, "home");
+  mkdirSync(cwd);
+  const foreground = { pid: 4244, argv: ["sh"], cwd };
+  const read = (labels) => listSetup(labels, foreground).list({ HOME: home, USERPROFILE: home })[0];
+  assert.equal(read({ ...remembered, "revive.agent": "claude" }).forkable, false);
+  const refused = read({ ...remembered, "revive.agent": "claude", "revive.cwd": join(root, "missing") });
+  assert.equal(refused.forkable, false);
+  assert.equal(refused.rec.cwdRefused, join(root, "missing"));
+
+  const needs = listSetup(
+    { ...remembered, "revive.agent": "claude", "revive.cwd": cwd, "revive.needs": JSON.stringify(["CLAUDE_CONFIG_DIR"]) },
+    foreground,
+  );
+  const project = join(needs.config, "projects", claudeProject(cwd));
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, `${ID}.jsonl`), JSON.stringify({ sessionId: ID, cwd }) + "\n");
+  assert.equal(needs.list({ HOME: home, USERPROFILE: home })[0].forkable, false);
+
+  const own = join(root, "own");
+  mkdirSync(join(own, "projects", claudeProject(cwd)), { recursive: true });
+  writeFileSync(join(own, "projects", claudeProject(cwd), `${ID}.jsonl`), JSON.stringify({ sessionId: ID, cwd }) + "\n");
+  const labelled = listSetup(
+    { ...remembered, "revive.agent": "claude", "revive.cwd": cwd, "revive.env": JSON.stringify({ CLAUDE_CONFIG_DIR: own }) },
+    foreground,
+  );
+  const row = labelled.list({ HOME: home, USERPROFILE: home })[0];
+  assert.deepEqual(row.rec.needs, ["CLAUDE_CONFIG_DIR"]);
+  assert.equal(row.forkable, false);
 });
 
 test("an agent running with nothing on record is listed with its folder", POSIX_HARNESS, () => {

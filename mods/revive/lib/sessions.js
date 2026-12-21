@@ -339,6 +339,13 @@ export function codexConversation(session, { dirs = agentDirs(), requireMessage 
   return null;
 }
 
+// A stopped Codex fork reuses the rollout check, including its message
+// requirement, without exposing the conversation to the dialog.
+export function stoppedCodexAvailable({ session, cwd }) {
+  const head = codexConversation(session);
+  return Boolean(head?.cwd && isAbsolute(head.cwd) && sameFolder(head.cwd, cwd));
+}
+
 // A worktree has a unique destination. If the child exited before the first
 // poll, its saved session_meta can still identify it without reading messages.
 export function savedCodexFork(source, folder, launchedAt, dirs = agentDirs()) {

@@ -47,9 +47,9 @@ import { promisify } from "node:util";
 import {
   AGENTS, agentKey, carriedFlags, safeFlags, attendedFlags, restores, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs, forgetArgs, recordArgs,
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
-  canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession, command, greetsInline, typingAgentKey,
+  canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession, command, greetsInline, typingAgentKey, canFork,
 } from "./lib/core.js";
-import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSessionFiles, findSession, savedCodexFork, sessionDir, snapshotSessionOnDisk } from "./lib/sessions.js";
+import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSessionFiles, findSession, savedCodexFork, sessionDir, snapshotSessionOnDisk, stoppedCodexAvailable } from "./lib/sessions.js";
 import { canStartWorktree, inspectWorktree, reconcileWorktree, submitWorktreeOperation } from "./lib/worktree.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { nativeCodexLookup } from "./lib/native.js";
@@ -888,7 +888,7 @@ function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot =
   }
   // An agent running with nothing on record: the dialog still names it, and its folder.
   if (!entry.rec && live) entry.folder = t.foreground?.cwd ?? t.cwd ?? null;
-  // Only the focused terminal's card offers Fork, so only it is checked.
+  // Only the focused terminal's card offers Fork, so only it is checked for a running session.
   if (entry.rec && entry.state === "running" && t.address === focus) entry.forkable = forkable(entry.rec, t.foreground?.pid);
   return entry;
 }
@@ -900,6 +900,11 @@ async function list(args) {
   primeOwners(terminals);
   const since = (pid) => (pid ? procs.get(pid)?.since ?? null : null);
   const entries = terminals.map((t) => describe(t, since(t.pid), focus, since(t.foreground?.pid), procs)).filter((e) => e.rec || e.address === focus);
+  const focused = focus && entries.find(e => e.address === focus);
+  if (focused?.rec && !focused.unrecorded && !focused.native &&
+      ["lost", "interrupted", "failed"].includes(focused.state) && canFork(focused.rec.agent)) {
+    focused.forkable = stoppedForkable(focused.rec);
+  }
   // As adopt decides: a session found in two terminals, or already on record
   // in another, can't be remembered from either.
   const taken = new Set(terminals.map(t => readRecord(t.labels)?.session).filter(Boolean));
@@ -967,6 +972,16 @@ async function snapshotGit(cwd) {
 }
 
 const snapshotStore = (entry) => snapshotSessionOnDisk(entry, agentDirs(), homedir());
+
+function stoppedForkable(rec) {
+  if (unresumable(rec) || !snapshotFolder(rec.cwd)) return false;
+  if (!snapshotId(rec.session, rec.agent)) return null;
+  try {
+    return rec.agent === "codex" ? stoppedCodexAvailable(rec) : snapshotStore(rec);
+  } catch {
+    return null;
+  }
+}
 
 export function vetSnapshotFolder(cwd, { canonical = false, ...platform } = {}) {
   if (!snapshotFolder(cwd, platform.win ?? IS_WIN)) return null;
