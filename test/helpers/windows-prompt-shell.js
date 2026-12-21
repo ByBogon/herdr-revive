@@ -21,19 +21,22 @@ const logPath = process.env.CALL_LOG;
 const appendFileSync = fs.appendFileSync.bind(fs);
 const log = (entry) => appendFileSync(logPath, JSON.stringify(entry) + "\n");
 const shellPid = process.env.ALIVE_SHELL === "1" ? process.pid : 800;
+const wrapper = process.env.WRAPPER_FOREGROUND === "1";
+const foregroundArgv = wrapper
+  ? ["C:\\Program Files\\launcher\\launcher.exe"]
+  : ["C:\\Program Files\\WindowsApps\\pwsh.exe", "-NoExit", "-Command", "$global:__hc_prompt = $function:prompt"];
+const foregroundCommand = wrapper
+  ? '"C:\\Program Files\\launcher\\launcher.exe"'
+  : '"C:\\Program Files\\WindowsApps\\pwsh.exe" -NoExit -Command "$global:__hc_prompt = $function:prompt"';
 const terminal = {
   address: "t1", state: "live", keep: true, created_ms: 1,
   pid: shellPid,
-  foreground: {
-    pid: shellPid,
-    argv: ["C:\\Program Files\\WindowsApps\\pwsh.exe", "-NoExit", "-Command", "$global:__hc_prompt = $function:prompt"],
-    cwd: work,
-  },
+  foreground: { pid: shellPid, argv: foregroundArgv, cwd: work },
   labels: JSON.parse(process.env.TERMINAL_LABELS || "{}"),
 };
 const childCommand = process.env.CHILD_COMMAND || '"C:\\Users\\me\\.local\\bin\\claude.exe" --model opus';
 const rows = [
-  { p: shellPid, pp: 1, s: S0, c: '"C:\\Program Files\\WindowsApps\\pwsh.exe" -NoExit -Command "$global:__hc_prompt = $function:prompt"' },
+  { p: shellPid, pp: 1, s: S0, c: foregroundCommand },
   { p: 801, pp: shellPid, s: S1, c: childCommand },
 ];
 if (process.env.HOOK_ANCESTRY === "1") {

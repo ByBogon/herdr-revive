@@ -408,7 +408,12 @@ async function hook(args = []) {
     // their AGENTS entries.
     const action = endAction(rec.agent, payload.reason);
     if (action === "forget") await label(t, clearArgs());
-    else if (action === "settle") await settleLater(t, terminal.pid, session, owner.agent ?? target);
+    else if (action === "settle") {
+      // Match the process identity outlived() sees: the launcher for a wrapped
+      // foreground, the child agent for a Store pwsh prompt shell.
+      const settledPid = liveProcess(terminal, table)?.pid ?? owner.agent ?? target;
+      await settleLater(t, terminal.pid, session, settledPid);
+    }
   }
 }
 

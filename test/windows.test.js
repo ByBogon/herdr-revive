@@ -813,6 +813,41 @@ test("a refreshed hook start validates a shell-stamped Store pwsh record without
   assert.deepEqual(JSON.parse(r.stdout), { refreshed: session, legacy: session, stale: null });
 });
 
+test("a foreground wrapper settles /clear with the same launcher process identity", () => {
+  const root = temp("store-wrapper-clear");
+  const home = join(root, "home");
+  const work = join(root, "work");
+  mkdirSync(work, { recursive: true });
+  const log = join(root, "calls.jsonl");
+  writeFileSync(log, "");
+  const labels = {
+    "revive.agent": "copilot",
+    "revive.session": ID,
+    "revive.cwd": work,
+    "revive.flags": "[]",
+    "revive.shell": "800",
+    "revive.since": "2026-01-01T00:00:00.000Z",
+    "revive.foreground": "800:2026-01-01T00:00:00.000Z",
+    "revive.at": String(Date.now()),
+  };
+  const r = spawnSync(process.execPath, ["--import", STORE_SHELL, ENGINE, "hook"], {
+    encoding: "utf8",
+    input: JSON.stringify({ hook_event_name: "SessionEnd", session_id: ID, reason: "user_exit" }),
+    env: {
+      ...process.env, TEST_HOME: home, TEST_WORK: work, CALL_LOG: log, HC_TERMINAL_ID: "t1",
+      TERMINAL_LABELS: JSON.stringify(labels),
+      CHILD_COMMAND: '"C:\\Users\\me\\.local\\bin\\copilot.exe"',
+      WRAPPER_FOREGROUND: "1", HOOK_ANCESTRY: "1", ALIVE_SHELL: "1", REVIVE_SETTLE_MS: "0",
+      REVIVE_PWSH_PROFILE: join(home, "pwsh-profile.ps1"),
+      REVIVE_POWERSHELL_PROFILE: join(home, "powershell-profile.ps1"),
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const cleared = calls.filter((c) => c.cmd === "label" && c.args.some((arg) => arg.startsWith("revive.session=")));
+  assert.ok(cleared.length, "the cleared session must be forgotten");
+});
+
 test("a Store pwsh /clear settles with the child agent's pid and forgets the cleared session", () => {
   const root = temp("store-clear");
   const home = join(root, "home");
