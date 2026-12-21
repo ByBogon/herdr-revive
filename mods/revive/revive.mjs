@@ -851,7 +851,7 @@ const foregroundGone = (t, procs) => IS_WIN && Boolean(t.foreground?.pid) && t.f
 
 // Shared by list, capture and restore. PID evidence and hooks recorded during
 // the current process take precedence over a selector passed at startup.
-function currentIdentity(t, agent, rec, since, procs = null) {
+export function currentIdentity(t, agent, rec, since, procs = null) {
   const proc = liveProcess(t, procs);
   const pid = proc?.pid ?? t.foreground?.pid;
   if (pid && (agent === "claude" || agent === "copilot" || agent === "grok")) {
@@ -865,6 +865,10 @@ function currentIdentity(t, agent, rec, since, procs = null) {
     // SessionStart refreshes the foreground on resume. Older records only
     // have the time the session was first recorded. Under Store pwsh a hook
     // stamps the shell while adoption stamps the child agent, so accept both.
+    // `at` stays on the first record when a manual restart resumes the same
+    // session; `started` is refreshed by its SessionStart hook. Older records
+    // have no `started`, so leave `at` in its place.
+    const hookAt = rec.started ?? rec.at;
     if (rec.foreground) {
       // A child agent's own stamp identifies that generation. The shell's
       // stamp survives every child: it belongs to this child only if the record
@@ -874,10 +878,10 @@ function currentIdentity(t, agent, rec, since, procs = null) {
       if (rec.foreground === foregroundStamp(proc?.pid, effectiveSince)
         || rec.foreground === foregroundStamp(pid, since)) return remembered;
       if (rec.foreground === foregroundStamp(t.foreground?.pid, shellSince)
-        && (!child || (childStart !== null && rec.at >= childStart))) return remembered;
+        && (!child || (childStart !== null && hookAt !== null && hookAt >= childStart))) return remembered;
     } else {
       const started = startMs(effectiveSince);
-      if (started !== null && rec.at >= started) return remembered;
+      if (started !== null && hookAt !== null && hookAt >= started) return remembered;
     }
   }
   if (t[NATIVE]) return t[NATIVE].session;

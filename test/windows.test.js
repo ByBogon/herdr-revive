@@ -769,6 +769,50 @@ test("a shell-stamped Store pwsh record does not hide a newer child's explicit r
   assert.equal(entry.rec, null, "the older shell-stamped record is not the child's session");
 });
 
+test("a refreshed hook start validates a shell-stamped Store pwsh record without an explicit selector", () => {
+  const root = temp("store-refreshed-start");
+  const home = join(root, "home");
+  const work = join(root, "work");
+  mkdirSync(work, { recursive: true });
+  const log = join(root, "calls.jsonl");
+  writeFileSync(log, "");
+  const session = "33333333-4444-4555-8666-777788889999";
+  const script = `
+    import { currentIdentity } from ${JSON.stringify(pathToFileURL(ENGINE).href)};
+    const session = ${JSON.stringify(session)};
+    const S0 = "2026-01-01T00:00:00.000Z";
+    const S1 = "2026-01-01T00:00:05.000Z";
+    const terminal = {
+      address: "t1", pid: 800,
+      foreground: { pid: 800, argv: ["C:\\\\Program Files\\\\WindowsApps\\\\pwsh.exe", "-NoExit"], cwd: process.env.TEST_WORK },
+      labels: {},
+    };
+    const procs = new Map([
+      [800, { ppid: 1, since: S0, argv: terminal.foreground.argv }],
+      [801, { ppid: 800, since: S1, argv: ["C:\\\\Users\\\\me\\\\.local\\\\bin\\\\codex.exe", "resume", "--last"] }],
+    ]);
+    const base = {
+      agent: "codex", session, foreground: "800:" + S0,
+      at: Date.parse("2026-01-01T00:00:04.000Z"), started: null,
+    };
+    const refreshed = currentIdentity(terminal, "codex", { ...base, started: Date.parse("2026-01-01T00:00:06.000Z") }, S0, procs);
+    const legacy = currentIdentity(terminal, "codex", { ...base, at: Date.parse("2026-01-01T00:00:06.000Z") }, S0, procs);
+    const stale = currentIdentity(terminal, "codex", { ...base, started: base.at }, S0, procs);
+    console.log(JSON.stringify({ refreshed, legacy, stale }));
+  `;
+  const r = spawnSync(process.execPath, ["--import", STORE_SHELL, "--input-type=module", "-e", script], {
+    encoding: "utf8",
+    env: {
+      ...process.env, TEST_HOME: home, TEST_WORK: work, CALL_LOG: log,
+      TERMINAL_LABELS: "{}",
+      REVIVE_PWSH_PROFILE: join(home, "pwsh-profile.ps1"),
+      REVIVE_POWERSHELL_PROFILE: join(home, "powershell-profile.ps1"),
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { refreshed: session, legacy: session, stale: null });
+});
+
 test("a Store pwsh /clear settles with the child agent's pid and forgets the cleared session", () => {
   const root = temp("store-clear");
   const home = join(root, "home");
