@@ -1,354 +1,238 @@
 # Fork Stopped Sessions Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+[Reviewed design](../specs/2026-12-21-fork-stopped-sessions-design.md)
 
-**Goal:** Let the Revive dialog fork stopped recorded sessions (`lost`, `interrupted`, `failed`) for fork-capable agents whose conversation is available on disk.
+**Goal** — Branch a verified stopped conversation into a pane or tab while
+keeping Resume primary and preserving the original history. Both sessions
+share files. Running forks and worktree creation retain their current rules.
 
-**Architecture:** The engine's focused-session inventory reports transcript availability as `forkable` for stopped as well as running sessions. The dialog reuses its existing fork buttons, shortcuts, command builder, and `terminal.open` flow behind a single eligibility guard, keeping worktree forks running-only.
+**Environment** — Node.js 22+, ESM, node:test, Herdr mod UI, ESLint.
+Work through the checks in order. Use isolated temporary stores. Do not
+change agent commands, manual flag policy, automatic resume, persisted
+records, snapshots or network behavior.
 
-**Tech Stack:** Node.js 22 ESM, node:test, Herdr mod UI (`mods/revive/main.js`), ESLint.
+## 1. Verify stopped records in the focused inventory
 
-**Spec:** `docs/superpowers/specs/2026-12-21-fork-stopped-sessions-design.md`
+Files: `test/hook.test.js`, `mods/revive/revive.mjs`, `mods/revive/lib/sessions.js`.
 
-## Global Constraints
-
-- No new engine command, label, storage field, snapshot schema, network access, daemon, or automatic action.
-- Fork-capable agents and their fork commands stay unchanged.
-- Manual forks keep the existing flag policy; automatic resume rules are unchanged.
-- Worktree forks remain running-only; saved worktree reviews stay accessible.
-- Stopped fork eligibility requires `forkable === true`; unknown/false/missing is disabled.
-- New UI copy is exactly: `Its conversation isn't available on disk, so there is nothing to fork.`
-- Tests: `node --test test/*.test.js`. Lint: `npm run lint`.
-
-## Review Focus
-
-1. Each stopped state (`lost`, `interrupted`, `failed`) shows active fork controls and opens the right/down/tab destination, without a worktree button.
-2. A stopped session with missing, false, or unknown transcript availability disables clicks and `F`/`D`/`T` and explains why.
-3. A stopped session blocked by `needs` or `cwdRefused` stays disabled even when a transcript exists and never opens a terminal.
-4. A stopped session for a non-fork agent hides the fork row without a "can't fork" note, while `Enter` still resumes resumable sessions.
-5. Running worktree forks are unchanged; a stopped card hides the worktree fork button even with a preview, while a saved review remains accessible.
-
----
-
-### Task 1: Engine reports transcript availability for stopped focused sessions
-
-**Files:**
-- Modify: `mods/revive/revive.mjs` (around line 891, `describe`)
-- Test: `test/hook.test.js` (around lines 411-461, `listSetup` and forkability tests)
-
-**Interfaces:**
-- Consumes: existing `hasTranscript(rec)` and `forkable(rec, fgPid)` in `mods/revive/revive.mjs`.
-- Produces: focused `list --focus <address>` entries now include `forkable: boolean` for stopped recorded sessions; running focused entries keep `true`/`false`/`null`; unfocused entries omit it.
-
-- [ ] **Step 1: Write the failing test**
-
-In `test/hook.test.js`, extend `listSetup` to accept an optional foreground object:
+- [ ] Extend `listSetup` with an optional foreground argument defaulting to
+  the existing live Claude object. Serialize it into fake hc's get response
+  with `${JSON.stringify(foreground)}`. Keep the existing `transcript()`
+  helper for running tests. For stopped tests use a real, owned temporary
+  folder, since `/w` may be refused. Import `claudeProject` from
+  `../mods/revive/lib/sessions.js`. Start with this integration test.
 
 ```js
-function listSetup(labels, foreground = { pid: 4243, argv: ["claude"], cwd: "/w" }) {
-```
-
-Replace the hard-coded foreground in the fake `hc` `get` response with:
-
-```js
-  foreground: ${JSON.stringify(foreground)} }));
-```
-
-Add this test after the existing "the focused session can be forked only once it has a transcript" test:
-
-```js
-test("a stopped focused session is forkable when its transcript exists", POSIX_HARNESS, () => {
+test("stopped focused session requires matching Claude metadata", POSIX_HARNESS, (t) => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "revive-fork-")));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
   for (const state of ["lost", "interrupted", "failed"]) {
     const extra = state === "lost" ? { "revive.shell": "9999" }
       : state === "failed" ? { "revive.failed": "1" } : {};
-    const { list, transcript } = listSetup(
-      { ...remembered, "revive.cwd": "/w", ...extra },
-      { pid: 4244, argv: ["sh"], cwd: "/w" },
+    const { list, config } = listSetup(
+      { ...remembered, "revive.cwd": cwd, ...extra },
+      { pid: 4244, argv: ["sh"], cwd },
     );
-    assert.equal(list()[0].state, state);
+    const dir = join(config, "projects", claudeProject(cwd));
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, ID + ".jsonl");
+    const before = list();
+    assert.equal(before[0].state, state);
+    assert.equal(before[0].forkable, false);
+    writeFileSync(path, JSON.stringify({ sessionId: ID, cwd: "/other" }) + "\n");
     assert.equal(list()[0].forkable, false);
-    transcript();
-    assert.equal(list()[0].forkable, true);
-    assert.equal(list()[1].forkable, undefined);
+    writeFileSync(path, JSON.stringify({ sessionId: ID, cwd }) + "\n");
+    const after = list();
+    assert.equal(after[0].forkable, true);
+    assert.equal(Object.hasOwn(after[1], "forkable"), false);
   }
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
-
-Run: `node --test --test-name-pattern="stopped focused session" test/hook.test.js`
-
-Expected: FAIL because the stopped entry has `forkable === undefined` instead of `false`, then `true` after the transcript exists.
-
-- [ ] **Step 3: Implement stopped focusing forkability in `mods/revive/revive.mjs`**
-
-Replace the focused-session block in `describe` (around line 891) with:
+- [ ] Add a stopped Codex case with `revive.agent` set to `codex`, the same
+  UUID and an isolated `list({ CODEX_HOME: root })`. Under
+  `sessions/2026/12/21/rollout-test-<ID>.jsonl`, write one object per line.
+  Start with `{ type: "session_meta", payload: { id: ID, cwd } }` and append
+  `{ type: "event_msg", payload: { type: "user_message", message: "try this" } }`.
+  Expect false for no file, metadata alone, wrong ID or wrong folder, true
+  for a matching file with a message, then false after deletion.
+- [ ] Exercise pi, omp and Droid with isolated default stores and valid
+  metadata, then remove their files. Test a missing pi/omp transcript label
+  without a matching file. Expect null for Grok and opaque legacy IDs,
+  absent for Copilot, no focus or no record. Check missing/refused cwd,
+  `needs` and a label-supplied config directory cannot enable a fork.
+  Keep the existing running true/false/null and untrusted-label tests.
+- [ ] Run `node --test --test-name-pattern="stopped" test/hook.test.js`.
+  Confirm failure on absent stopped evidence before changing the engine.
+- [ ] In `lib/sessions.js`, export a small helper next to `codexConversation`
+  to reuse the private `sameFolder` comparison. Do not change the existing
+  reader's defaults or return conversation content to the dialog.
 
 ```js
-  // Only the focused terminal's card offers Fork, so only it is checked.
-  // A stopped session is forkable only when its transcript is on disk; a
-  // running one also checks the live Claude Code config folder.
-  if (entry.rec && t.address === focus) {
-    entry.forkable = entry.state === "running"
-      ? forkable(entry.rec, t.foreground?.pid)
-      : hasTranscript(entry.rec);
+export function stoppedCodexAvailable({ session, cwd }) {
+  const head = codexConversation(session);
+  return Boolean(head?.cwd && isAbsolute(head.cwd) && sameFolder(head.cwd, cwd));
+}
+```
+
+- [ ] In `revive.mjs`, import that helper and `canFork` from their respective
+  modules. Add a stopped-only check beside `snapshotStore`. Reuse the
+  record already vetted by `loadRecord`. Skip store reads for blockers.
+  Preserve null from unsupported stores. Do not substitute `hasTranscript`,
+  which can succeed without a file, or change its resume semantics.
+
+```js
+function stoppedForkable(rec) {
+  if (unresumable(rec) || !snapshotFolder(rec.cwd)) return false;
+  if (!snapshotId(rec.session, rec.agent)) return null;
+  try {
+    return rec.agent === "codex" ? stoppedCodexAvailable(rec) : snapshotStore(rec);
+  } catch {
+    return null;
+  }
+}
+```
+
+- [ ] In `list`, immediately after building `entries`, add the following.
+  Keep the running check in `describe` and narrow its comment to running
+  sessions. This avoids new reads in other callers of `describe`.
+
+```js
+  const focused = focus && entries.find(e => e.address === focus);
+  if (focused?.rec && !focused.unrecorded && !focused.native &&
+      ["lost", "interrupted", "failed"].includes(focused.state) && canFork(focused.rec.agent)) {
+    focused.forkable = stoppedForkable(focused.rec);
   }
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [ ] Run `node --test test/hook.test.js`. Confirm only the focused record
+  is checked and no conversation body is included in list output.
 
-Run: `node --test test/hook.test.js`
+## 2. Share card and shortcut eligibility
 
-Expected: PASS, including the existing running-session `forkable` tests (`false`, `true`, `null`, unfocused undefined, and untrusted config label).
+Files: `test/dialog.test.js` and `mods/revive/main.js`.
 
-- [ ] **Step 5: Commit**
-
-```bash
-git add test/hook.test.js mods/revive/revive.mjs
-git commit -m "report forkability for stopped focused sessions"
-```
-
----
-
-### Task 2: Dialog offers guarded forks for stopped sessions
-
-**Files:**
-- Modify: `mods/revive/main.js` (constants around lines 103-105, `fork` at 379-406, `key` at 1180-1222, `focusedCard` at 1323-1389, `forkActions` at 1391-1405)
-- Test: `test/dialog.test.js` (add near fork/worktree tests, around line 276)
-
-**Interfaces:**
-- Consumes: `forkable` from Task 1; existing `canFork`, `unforkable`, `command`, `unresumable`, `NEEDS_YOU`, `forkActions`-triggered `terminal.open`.
-- Produces: module-level `canForkFromCard(entry)` used by `fork()` and key handling; `forkActions(t, entry, blocked, worktree = true)` where `worktree = false` hides the worktree button for stopped cards.
-
-- [ ] **Step 1: Write the failing tests**
-
-Add these tests to `test/dialog.test.js` after the worktree test:
+- [ ] Add the following test near the existing worktree and native tests.
+  Mount a fresh dialog per action. The existing fixture carries a preview
+  ID, which deliberately exercises a stale worktree preview.
 
 ```js
-test("stopped forkable sessions offer F/D/T forks but not a worktree fork", () => {
+test("stopped forks check again before opening exactly one destination", async () => {
   for (const state of ["lost", "interrupted", "failed"]) {
-    const { get, click, render, host } = mount(Revive, [{ ...entry, state, forkable: true }]);
-    for (const id of ["fork-right", "fork-down", "fork-tab"]) assert.ok(get(id).pointer);
-    assert.equal(find(render(), "fork-worktree"), undefined);
-    click("fork-right");
-    assert.deepEqual(host.actions.at(-1), ["terminal.open", {
-      argv: ["codex", "fork", rec.session], folder: rec.cwd, place: "right",
-    }]);
+    const source = { ...entry, state, pid: 42, forkable: true };
+    for (const [key, place] of [["f", "right"], ["d", "down"], ["t", "tab"]]) {
+      for (const viaKey of [false, true]) {
+        const ui = mount(Revive, [source]);
+        assert.ok(ui.get("resume-here").pointer);
+        assert.ok(ui.get("fork-" + place).pointer);
+        assert.equal(find(ui.render(), "fork-worktree"), undefined);
+        ui.key("w");
+        assert.ok(!ui.view.worktreeView);
+        if (viaKey) ui.key(key);
+        else ui.click("fork-" + place);
+        ui.key("f");
+        ui.key("enter");
+        assert.deepEqual(ui.host.actions, []);
+        await ui.settle({ entries: [source] });
+        assert.deepEqual(ui.host.calls, [["list", "--focus", "t1"]]);
+        assert.deepEqual(ui.host.actions, [["terminal.open", {
+          argv: ["codex", "fork", rec.session], folder: rec.cwd, place,
+        }]]);
+      }
+    }
   }
-});
-
-test("stopped session shortcuts fork right, below and to a new tab", () => {
-  for (const [k, place] of [["f", "right"], ["d", "down"], ["t", "tab"]]) {
-    const { key, host } = mount(Revive, [{ ...entry, state: "lost", forkable: true }]);
-    key(k);
-    assert.deepEqual(host.actions.at(-1), ["terminal.open", {
-      argv: ["codex", "fork", rec.session], folder: rec.cwd, place,
-    }]);
-  }
-});
-
-test("stopped sessions without local conversation data disable forks and explain", () => {
-  for (const forkable of [false, undefined, null]) {
-    const ui = mount(Revive, [{ ...entry, state: "interrupted", forkable }]);
-    assert.equal(ui.get("fork-right").pointer, false);
-    assert.match(labels(ui.render()), /conversation isn't available on disk/);
-    ui.click("fork-right");
-    ui.key("f");
-    ui.key("d");
-    ui.key("t");
-    assert.deepEqual(ui.host.actions, []);
-    assert.deepEqual(ui.host.calls, []);
-  }
-});
-
-test("stopped sessions blocked by folder or needs stay unforkable", () => {
-  for (const [patch, pattern] of [
-    [{ cwdRefused: true }, /writable by others/],
-    [{ needs: ["API_KEY"] }, /ran with API_KEY/],
-  ]) {
-    const ui = mount(Revive, [{ ...entry, state: "lost", forkable: true, rec: { ...rec, ...patch } }]);
-    assert.equal(ui.get("fork-right").pointer, false);
-    assert.match(labels(ui.render()), pattern);
-    ui.click("fork-tab");
-    ui.key("t");
-    assert.deepEqual(ui.host.actions, []);
-    assert.deepEqual(ui.host.calls, []);
-  }
-});
-
-test("stopped non-fork agents hide forks while stopped sessions still resume", async () => {
-  const copilot = { ...entry, state: "lost", forkable: true, rec: { ...rec, agent: "copilot" } };
-  const ui = mount(Revive, [copilot]);
-  assert.equal(find(ui.render(), "fork-right"), undefined);
-  assert.doesNotMatch(labels(ui.render()), /can't fork a session/);
-  assert.ok(ui.get("resume-here").pointer);
-  ui.key("f");
-  ui.key("t");
-  assert.deepEqual(ui.host.actions, []);
-
-  const codex = mount(Revive, [{ ...entry, state: "interrupted", forkable: true }]);
-  codex.key("enter");
-  assert.deepEqual(codex.host.calls, [["resume", "t1"]]);
-  await codex.settle({});
-  assert.deepEqual(codex.host.actions, [["pane.focus", { terminal: "t1" }]]);
-  assert.equal(codex.host.closed, true);
-});
-
-test("running sessions with unknown fork availability still fork", () => {
-  const { key, host } = mount(Revive, [{ ...entry, state: "running", forkable: null }]);
-  key("f");
-  assert.deepEqual(host.actions, [["terminal.open", {
-    argv: ["codex", "fork", rec.session], folder: rec.cwd, place: "right",
-  }]]);
 });
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [ ] Cover each case below before editing the dialog. For disabled forks
+  assert all three pointers are false, click each and send all three keys.
+  Check both `host.calls` and `host.actions` stay empty before trying Resume.
 
-Run: `node --test --test-name-pattern="stopped|unknown fork availability" test/dialog.test.js`
+| Input | Required assertions |
+| --- | --- |
+| false, null, omitted field, or truthy non-boolean | Disabled with the design's verification note. Enter still sends only `["resume", "t1"]` after settling, then focuses the pane. |
+| `cwd: null`, `cwdRefused: "/repo"` or `needs: ["API_KEY"]` | Disabled even with true evidence. Use a path for cwdRefused. With false evidence show the specific blocker once. Keep Copy command for needs. |
+| Stopped Copilot | No fork row or unsupported-agent note. Enter still resumes. |
+| Saved review without preview ID | Existing review button and W still open the saved result. Keep the running-session requirement note. |
+| Running with null or omitted evidence | Ordinary fork opens directly. Keep existing native, busy, remote and worktree tests. |
+| Recheck returns no entry, changed address/PID/state/agent/session/cwd/effective flags, new blocker, native/unrecorded entry or lost evidence | No open, dialog remains visible, refresh guidance, busy cleared. Test a rejected request and a successful retry too. |
 
-Expected: FAIL because stopped cards currently render no fork controls, and shortcuts only fork running sessions.
-
-- [ ] **Step 3: Implement eligibility, card display, and key handling in `mods/revive/main.js`**
-
-Add the constants after `NO_MESSAGE_UNRECORDED`:
+- [ ] Run `node --test --test-name-pattern="stopped" test/dialog.test.js`.
+  Expect missing controls or skipped actions on the current implementation.
+- [ ] Add a shared predicate beside `NEEDS_YOU`. Keep the existing busy
+  check separate so fresh evidence can be evaluated while checking.
 
 ```js
-const NO_STOPPED_MESSAGE = "Its conversation isn't available on disk, so there is nothing to fork.";
-```
-
-Add this helper after the `NEEDS_YOU` definition:
-
-```js
-/** Whether the focused card's fork controls may run: agent, folder/flags, state, and local data. */
 const canForkFromCard = (entry) => {
   const rec = entry?.rec;
   if (!rec || !canFork(rec.agent) || unforkable(rec)) return false;
-  return entry.state === "running" ? entry.forkable !== false
-    : NEEDS_YOU.has(entry.state) && entry.forkable === true;
+  if (entry.state === "running") return entry.forkable !== false;
+  return NEEDS_YOU.has(entry.state) && !entry.unrecorded && !entry.native &&
+    Boolean(rec.cwd) && entry.forkable === true;
 };
 ```
 
-In `fork(entry, place, cx)`, replace the guard with:
+- [ ] In `focusedCard`, show the fork row for `forks && (running || NEEDS_YOU.has(state))`.
+  Pass `!canForkFromCard(entry)` as the blocked argument. Keep running notes
+  unchanged. Use the [design's copy and precedence](../specs/2026-12-21-fork-stopped-sessions-design.md#card-and-keys)
+  for stopped cards, reusing `stuck` to avoid duplicate explanations.
+  Place the row after Resume and before Remember. In `forkActions`, require
+  running for both solid Fork right styling and the entire worktree
+  condition, including preview IDs. Preserve the separate review button.
+- [ ] In `key`, keep page guards and the existing W path. After the record
+  guard, dispatch F/D/T to `fork` for any state. Preserve Enter's own
+  `NEEDS_YOU` and `unresumable` checks.
+- [ ] In `fork`, return early for busy, ineligible or missing argv.
+  Keep direct open for ordinary running sessions only. Reuse the native
+  asynchronous `checking`, `snapshotEngine("list", "--focus", entry.address)`
+  and finally cleanup. Keep the existing native validation in its own branch.
+  For stopped sources find the fresh entry by address and require all of:
+  `canForkFromCard(fresh)`, equal state, PID, agent, session and cwd, and
+  identical argv from `command(fresh.rec, "fork")` (compare the arrays of
+  strings element by element or via JSON). Reject mismatches before calling
+  `open()`. On failure show “Session changed or unavailable. Refresh and try again.”
+  Do not fall back to Resume or launch from an unchecked folder.
+- [ ] Run `node --test test/dialog.test.js` and verify all cases pass.
 
-```js
-    if (this.busy || !canForkFromCard(entry)) return;
-```
+## 3. Document, measure and verify
 
-In `focusedCard`, replace the `blocked` and `empty` calculations with:
+- [ ] In `README.md` update the conversation fork bullet to say “Try another
+  approach from a running session or a verified stopped session. Both
+  conversations share the same files.” Retain its link. Clarify below the
+  agent table that stopped forks require local verification and currently
+  exclude Grok. Link to the session guide.
+- [ ] In `docs/sessions.md`, replace only the introductory paragraphs under
+  “Fork a conversation” with the text below. Keep the worktree subsection
+  and explicitly require a running session in its opening sentence.
 
-```js
-    const showForks = forks && (running || NEEDS_YOU.has(state));
-    const blocked = showForks ? unforkable(rec) : null;
-    const noForkData = showForks && !blocked && (running ? entry.forkable === false : entry.forkable !== true);
-    const empty = showForks && (Boolean(blocked) || noForkData);
-```
+> Focus the original terminal and open Revive. Use Enter to continue a
+> stopped conversation, or fork with F (right), D (below) or T (new tab).
+> A fork has its own conversation history. Edits affect the same files.
+>
+> After a restart, interruption or failed resume, Fork requires a safe
+> recorded folder, no extra launch requirements and a local session Revive
+> can verify. This works with supported records from Claude Code, Codex,
+> Factory Droid, pi and omp. Codex needs a recorded user message. Grok
+> forks require a running session. Older IDs, moved folders or custom stores
+> may prevent verification. Check the folder and local session, then press
+> R to refresh. Resume keeps its own checks. See `[agent support](agents.md)`.
 
-In the `notes` array, replace the existing fork note line with the two lines:
-
-```js
-      running && forks && empty ? blocked ?? (remembers ? NO_MESSAGE_UNRECORDED : NO_MESSAGE) : null,
-      showForks && !running && noForkData ? NO_STOPPED_MESSAGE : null,
-```
-
-Replace the fork-actions render line with:
-
-```js
-      .when(showForks, el => el.child(this.forkActions(t, entry, empty, running)))
-```
-
-Change `forkActions`'s signature and worktree condition:
-
-```js
-  forkActions(t, entry, blocked, worktree = true) {
-```
-
-```js
-    const showWorktree = worktree && (AGENTS[entry.rec.agent]?.worktreeFork || entry.worktree?.id);
-```
-
-In `key`, replace the running-only fork block with:
-
-```js
-    if (k === "f") this.fork(entry, "right", cx);
-    else if (k === "d") this.fork(entry, "down", cx);
-    else if (k === "t") this.fork(entry, "tab", cx);
-    else if (k === "enter" && NEEDS_YOU.has(entry.state) && !unresumable(entry.rec)) this.resume(entry, cx);
-```
-
-- [ ] **Step 4: Run tests to verify they pass**
-
-Run: `node --test test/dialog.test.js`
-
-Expected: PASS, including existing running fork/native revalidation and saved worktree review tests.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add test/dialog.test.js mods/revive/main.js
-git commit -m "fork stopped sessions from the Revive dialog"
-```
-
----
-
-### Task 3: Document stopped-session forks and verify the branch
-
-**Files:**
-- Modify: `README.md` (feature bullet, line 22)
-- Modify: `docs/sessions.md` (`Fork a conversation`, lines 108-113)
-- Modify: `docs/setup.md` (shortcut table, lines 58-66)
-
-**Interfaces:**
-- Consumes: completed behavior from Tasks 1-2.
-- Produces: user-facing docs matching the new behavior, with worktree forks still documented as running-only.
-
-- [ ] **Step 1: Update README feature bullet**
-
-Change line 22 to:
-
-```markdown
-- **[Conversation forks](docs/sessions.md#fork-a-conversation)** — Try a second approach in a new pane or tab from a running or stopped session. Both conversations share the same files.
-```
-
-- [ ] **Step 2: Update `docs/sessions.md` fork section**
-
-Replace the `## Fork a conversation` body with:
-
-```markdown
-Focus the agent and open Revive. Press `F` to fork to the right,
-`D` to fork below or `T` to fork into a new tab. A running or stopped
-session (`lost`, `interrupted`, or `failed`) can be forked when the agent
-supports it and its conversation is available on disk. Each conversation has
-its own history, but both agents edit files in the same folder. If the
-conversation isn't available on disk, Fork is disabled and the card explains
-why. Stopped sessions also need a safe recorded folder and no extra launch
-requirements, just like Resume. Check [which agents can fork](agents.md) before
-you start.
-```
-
-Keep `Fork into Worktree` unchanged; it remains running-session only.
-
-- [ ] **Step 3: Update `docs/setup.md` shortcut table**
-
-Change line 60 to:
-
-```markdown
-| `F` / `D` / `T` | Fork the focused agent right / below / to a new tab (running or stopped) |
-```
-
-- [ ] **Step 4: Run full verification**
-
-Run: `npm test`
-
-Expected: all tests pass.
-
-Run: `npm run lint`
-
-Expected: no errors.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add README.md docs/sessions.md docs/setup.md
-git commit -m "document forking stopped sessions"
-```
+- [ ] In `docs/setup.md` describe F/D/T as “Fork the focused running or
+  verified stopped session right / below / into a new tab”. Preserve W's
+  saved-review wording.
+- [ ] Compare baseline and updated focused list times on the same synthetic
+  Codex history, including a missing ID and a late match. Measure repeated
+  calls with and without focus. Record history size and timings. If traversal
+  approaches the four-second refresh interval, resolve that cost before
+  release. Never cache a positive result across the launch recheck.
+- [ ] Run `npm test`, `npm run lint` and `git diff --check`. Verify the
+  documentation links and check the stopped card at a narrow dialog width.
+- [ ] In a disposable local project, stop a recorded conversation with a
+  message. Fork, send a distinct follow-up, then resume the source. Confirm
+  the follow-up belongs only to the fork, both use the same folder and no
+  worktree was created. Repeat with a missing record and confirm no launch.
+  Record any agents or platforms that could not be exercised.
+- [ ] For release feedback, demo the restart-to-fork workflow. Ask users to
+  find both actions and explain what happens to files before using them.
+  Track confusion and repeated use through voluntary feedback. Evaluate
+  acquisition separately if install or referral data is already available.
