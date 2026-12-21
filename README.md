@@ -19,7 +19,7 @@ You can pick up where you left off without searching through session histories.
 - **[Automatic resume](docs/sessions.md#automatic-resume)** — Choose which terminals reopen their sessions after a reboot or Herdr Core restart.
 - **[Recovery dashboard](docs/sessions.md#recovery-dashboard)** — Resume a session, retry a failed launch or forget a stale record.
 - **[Session snapshots](docs/sessions.md#session-snapshots)** — Save a group of sessions by name and reopen them in new tabs.
-- **[Conversation forks](docs/sessions.md#fork-a-conversation)** — Try a second approach in a new pane or tab. Both conversations share the same files.
+- **[Conversation forks](docs/sessions.md#fork-a-conversation)** — Try another approach from a running session or a verified stopped session. Both conversations share the same files.
 - **[Git worktrees](docs/sessions.md#fork-into-worktree)** — Give a fork its own branch and working directory. Uncommitted changes stay in the original checkout.
 - **[Launch settings](docs/sessions.md#what-comes-back)** — Keep supported model and sandbox options. Automatic resumes skip flags that bypass approvals or sandboxing.
 - **[Remember](docs/sessions.md#remember-an-existing-session)** — Add Claude Code, Codex or Grok sessions already running at install time.
@@ -59,6 +59,8 @@ which actions are available from the Revive dialog.
 | Antigravity CLI¹, Copilot CLI¹, Cursor CLI¹, Muse¹, OpenCode¹ | Yes | — | — |
 
 ¹ Experimental integration. See [agent compatibility](docs/agents.md) for tested versions and platform limits.
+Stopped-session forks require local verification and currently exclude Grok CLI. See the
+[session guide](docs/sessions.md#fork-a-conversation) for those requirements.
 Worktree forks have [additional requirements](docs/sessions.md#fork-into-worktree).
 
 ## Keyboard shortcuts

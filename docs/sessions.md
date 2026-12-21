@@ -107,15 +107,22 @@ same agent has no reliable session ID, Revive skips the restore to avoid duplica
 
 ## Fork a conversation
 
-Focus the running agent and open Revive. Press `F` to fork to the right,
-`D` to fork below or `T` to fork into a new tab. Each conversation has its
-own history, but both agents edit files in the same folder. Check
-[which agents can fork](agents.md) before you start.
+Focus the original terminal and open Revive. Use `Enter` to continue a
+stopped conversation, or fork with `F` (right), `D` (below) or `T` (new tab).
+A fork has its own conversation history. Edits affect the same files.
+
+After a restart, interruption or failed resume, Fork requires a safe
+recorded folder, no extra launch requirements and a local session Revive
+can verify. This works with supported records from Claude Code, Codex,
+Factory Droid, pi and omp. Codex needs a recorded user message. Grok
+forks require a running session. Older IDs, moved folders or custom stores
+may prevent verification. Check the folder and local session, then press
+`R` to refresh. Resume keeps its own checks. See [agent support](agents.md).
 
 ### Fork into Worktree
 
-**Fork into Worktree** is available for local Codex CLI **0.177.3** sessions
-with a recorded message. [The macOS test](implementation.md#verifying-a-worktree-fork)
+**Fork into Worktree** requires a running session and is available for local
+Codex CLI **0.177.3** sessions with a recorded message. [The macOS test](implementation.md#verifying-a-worktree-fork)
 confirmed conversation recall, independent histories and the working directory
 in Herdr Core. If a standalone update changes the CLI on your PATH, Revive
 can still use the verified build when the operating system confirms it is

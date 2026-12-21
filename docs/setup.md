@@ -57,7 +57,7 @@ Open Revive with the agent's terminal focused.
 
 | Key | What it does |
 | --- | --- |
-| `F` / `D` / `T` | Fork the focused agent right / below / to a new tab |
+| `F` / `D` / `T` | Fork the focused running or verified stopped session right / below / into a new tab |
 | `W` | Preview a worktree fork or review a saved request when indicated |
 | `Enter` | Resume the focused terminal's session |
 | `R` | Refresh home, Recovery, the snapshot list or snapshot details |
