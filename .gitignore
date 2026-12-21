@@ -4,6 +4,7 @@ node_modules/
 .env
 .env.*
 CLAUDE.md
+/docs/superpowers/
 # Written by herdr-app on check/load
 mods/*/gpui-kit.d.ts
 mods/*/jsconfig.json
