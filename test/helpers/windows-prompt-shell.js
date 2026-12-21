@@ -20,11 +20,12 @@ const S1 = "2026-01-01T00:00:05.000Z";
 const logPath = process.env.CALL_LOG;
 const appendFileSync = fs.appendFileSync.bind(fs);
 const log = (entry) => appendFileSync(logPath, JSON.stringify(entry) + "\n");
+const shellPid = process.env.ALIVE_SHELL === "1" ? process.pid : 800;
 const terminal = {
   address: "t1", state: "live", keep: true, created_ms: 1,
-  pid: 800,
+  pid: shellPid,
   foreground: {
-    pid: 800,
+    pid: shellPid,
     argv: ["C:\\Program Files\\WindowsApps\\pwsh.exe", "-NoExit", "-Command", "$global:__hc_prompt = $function:prompt"],
     cwd: work,
   },
@@ -32,8 +33,8 @@ const terminal = {
 };
 const childCommand = process.env.CHILD_COMMAND || '"C:\\Users\\me\\.local\\bin\\claude.exe" --model opus';
 const rows = [
-  { p: 800, pp: 1, s: S0, c: '"C:\\Program Files\\WindowsApps\\pwsh.exe" -NoExit -Command "$global:__hc_prompt = $function:prompt"' },
-  { p: 801, pp: 800, s: S1, c: childCommand },
+  { p: shellPid, pp: 1, s: S0, c: '"C:\\Program Files\\WindowsApps\\pwsh.exe" -NoExit -Command "$global:__hc_prompt = $function:prompt"' },
+  { p: 801, pp: shellPid, s: S1, c: childCommand },
 ];
 if (process.env.HOOK_ANCESTRY === "1") {
   rows.push({ p: process.ppid, pp: 801, s: S1, c: '"node" hook' });

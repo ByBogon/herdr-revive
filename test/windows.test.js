@@ -793,7 +793,7 @@ test("a Store pwsh /clear settles with the child agent's pid and forgets the cle
       ...process.env, TEST_HOME: home, TEST_WORK: work, CALL_LOG: log, HC_TERMINAL_ID: "t1",
       TERMINAL_LABELS: JSON.stringify(labels),
       CHILD_COMMAND: '"C:\\Users\\me\\.local\\bin\\copilot.exe"',
-      HOOK_ANCESTRY: "1", REVIVE_SETTLE_MS: "0",
+      HOOK_ANCESTRY: "1", ALIVE_SHELL: "1", REVIVE_SETTLE_MS: "0",
       REVIVE_PWSH_PROFILE: join(home, "pwsh-profile.ps1"),
       REVIVE_POWERSHELL_PROFILE: join(home, "powershell-profile.ps1"),
     },
