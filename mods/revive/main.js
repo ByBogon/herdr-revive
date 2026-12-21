@@ -33,7 +33,7 @@ const checking = () => {
 const onWindows = () => runtimeWindows(herdr);
 
 /**
- * Why a running session can't be forked from here, or null. A fork opens a new
+ * Why a session can't be forked from here, or null. A fork opens a new
  * terminal with the app's environment and the recorded folder: a session that
  * needs a variable or flag Revive doesn't carry, or whose folder failed the
  * check, would start without it, or elsewhere.
@@ -93,6 +93,18 @@ const STATE = {
   failed: { word: "Resume failed", color: (t) => t.ansi1 },
 };
 const NEEDS_YOU = new Set(["lost", "interrupted", "failed"]);
+/**
+ * Whether the focused card offers Fork, for both its buttons and its keys. A
+ * running session keeps its permissive unknown evidence; a stopped one needs
+ * verified local evidence and every launch prerequisite.
+ */
+const canForkFromCard = (entry) => {
+  const rec = entry?.rec;
+  if (!rec || !canFork(rec.agent) || unforkable(rec)) return false;
+  if (entry.state === "running") return entry.forkable !== false;
+  return NEEDS_YOU.has(entry.state) && !entry.unrecorded && !entry.native &&
+    Boolean(rec.cwd) && entry.forkable === true;
+};
 const GROUPS = {
   recoverable: { name: "Recoverable", color: (t) => t.ansi3, verb: "Resume" },
   failed: { name: "Failed", color: (t) => t.ansi1, verb: "Retry" },
@@ -103,6 +115,10 @@ const GROUPS = {
 // Claude Code and pi write a session down only once it has a message; until then a resume finds nothing.
 const NO_MESSAGE = "This session has no message yet, so there is nothing to fork. Send it one first.";
 const NO_MESSAGE_UNRECORDED = "This session has no message yet, so there is nothing to fork or remember. Send it one first.";
+const FORK_STOPPED_NOTE = "Fork starts a separate conversation in the same folder. File changes are shared.";
+const FORK_UNVERIFIED_NOTE = "Revive couldn't verify this conversation locally. Fork is unavailable.";
+const FORK_NO_FOLDER_NOTE = "Fork needs a recorded working folder.";
+const FORK_CHANGED_NOTE = "Session changed or unavailable. Refresh and try again.";
 
 const engine = engineRunner(herdr);
 const snapshotMessages = {
@@ -377,27 +393,50 @@ export default class Revive extends View {
   get busy() { return Boolean(this.action || this.checking); }
 
   fork(entry, place, cx) {
-    if (this.busy || entry?.forkable === false || unforkable(entry?.rec)) return;
+    if (this.busy || !canForkFromCard(entry)) return;
     const argv = command(entry?.rec, "fork");
     if (!argv) return;
-    const open = () => {
+    const open = (source = entry, launch = argv) => {
       this.close();
-      run("terminal.open", { argv, folder: entry.rec.cwd ?? undefined, place });
+      run("terminal.open", { argv: launch, folder: source.rec.cwd ?? undefined, place });
     };
-    if (!entry.native) return open();
+    if (!entry.native && entry.state === "running") return open();
     // The daemon can switch conversations while the dialog is open.
     this.checking = place;
     this.note = null;
     cx.notify();
+    if (entry.native) {
+      cx.spawn(async (cx) => {
+        try {
+          const { entries } = await snapshotEngine("list", "--focus", entry.address);
+          const fresh = entries.find(e => e.address === entry.address);
+          if (!fresh?.native || !fresh.forkable || fresh.pid !== entry.pid || fresh.rec.session !== entry.rec.session ||
+              fresh.rec.cwd !== entry.rec.cwd || unforkable(fresh.rec)) throw new Error("Session changed. Refresh and try again.");
+          open();
+        } catch (error) {
+          this.note = { level: "error", text: error.message };
+        } finally {
+          this.checking = null;
+          cx.notify();
+        }
+      });
+      return;
+    }
+    // A stopped card can become stale between refreshes: check identity and
+    // effective command again before opening the destination.
     cx.spawn(async (cx) => {
       try {
         const { entries } = await snapshotEngine("list", "--focus", entry.address);
-        const fresh = entries.find(e => e.address === entry.address);
-        if (!fresh?.native || !fresh.forkable || fresh.pid !== entry.pid || fresh.rec.session !== entry.rec.session ||
-            fresh.rec.cwd !== entry.rec.cwd || unforkable(fresh.rec)) throw new Error("Session changed. Refresh and try again.");
-        open();
-      } catch (error) {
-        this.note = { level: "error", text: error.message };
+        const fresh = Array.isArray(entries) ? entries.find(e => e.address === entry.address) : undefined;
+        const launch = command(fresh?.rec, "fork");
+        if (!fresh || !canForkFromCard(fresh) || fresh.state !== entry.state || fresh.pid !== entry.pid ||
+            fresh.rec.agent !== entry.rec.agent || fresh.rec.session !== entry.rec.session ||
+            fresh.rec.cwd !== entry.rec.cwd || !launch || JSON.stringify(launch) !== JSON.stringify(argv)) {
+          throw new Error(FORK_CHANGED_NOTE);
+        }
+        open(fresh, launch);
+      } catch {
+        this.note = { level: "error", text: FORK_CHANGED_NOTE };
       } finally {
         this.checking = null;
         cx.notify();
@@ -1214,11 +1253,10 @@ export default class Revive extends View {
     if (k === "m") { this.openMessages(cx); return; }
     if (k === "w" && !this.busy) { this.previewWorktree(entry, cx); return; }
     if (!entry?.rec) return;
-    if (entry.state === "running" && canFork(entry.rec.agent)) {
-      if (k === "f") this.fork(entry, "right", cx);
-      else if (k === "d") this.fork(entry, "down", cx);
-      else if (k === "t") this.fork(entry, "tab", cx);
-    } else if (k === "enter" && NEEDS_YOU.has(entry.state) && !unresumable(entry.rec)) this.resume(entry, cx);
+    if (k === "f") this.fork(entry, "right", cx);
+    else if (k === "d") this.fork(entry, "down", cx);
+    else if (k === "t") this.fork(entry, "tab", cx);
+    else if (k === "enter" && NEEDS_YOU.has(entry.state) && !unresumable(entry.rec)) this.resume(entry, cx);
   }
 
   // ── drawing ──
@@ -1332,10 +1370,17 @@ export default class Revive extends View {
     const agent = AGENTS[rec.agent];
     const running = state === "running";
     const forks = canFork(rec.agent);
+    const showForks = forks && (running || NEEDS_YOU.has(state));
+    const forkReady = showForks && canForkFromCard(entry);
     const blocked = running && forks ? unforkable(rec) : null;
     const empty = running && (entry.forkable === false || Boolean(blocked));
     // Resume by hand that the engine would refuse: why, and what to run instead.
     const stuck = NEEDS_YOU.has(state) ? unresumable(rec) : null;
+    const forkNote = !showForks || running ? null
+      : forkReady ? FORK_STOPPED_NOTE
+      : stuck?.folder || stuck?.needs ? null
+      : !rec.cwd ? FORK_NO_FOLDER_NOTE
+      : FORK_UNVERIFIED_NOTE;
     const byHand = stuck?.needs ? needsCommand(rec, { dialect: onWindows() ? "pwsh" : "posix" }) : null;
     // Not recorded when it started, and a session the engine can find for
     // sure (Claude Code, Codex): Remember records it. No message yet: nothing to remember.
@@ -1349,6 +1394,7 @@ export default class Revive extends View {
       entry.unrecorded && !remembers ? "This session isn't remembered for automatic recovery." : null,
       running && !forks ? `${agent?.name ?? rec.agent} can't fork a session.` : null,
       agent?.worktreeFork ? worktreeReason : null,
+      forkNote,
       forks && empty ? blocked ?? (remembers ? NO_MESSAGE_UNRECORDED : NO_MESSAGE) : null,
       remembers && !entry.rememberable && entry.forkable !== false ? `Revive can't remember it: ${entry.rememberWhy}.` : null,
       stuck?.folder ? `Its folder ${tilde(stuck.folder)} is missing, not yours, or writable by others, so it isn't resumed here.` : null,
@@ -1372,7 +1418,6 @@ export default class Revive extends View {
       .when(notes.length > 0, el => el.child(v_flex().gap(4).children(notes.map(n => hint(t, n, t.muted)))))
       .when(Boolean(byHand), el => el.child(div().px(10).py(8).rounded(8).bg(t.background).border_1().border_color(t.border)
         .font_family(MONO).text_size(10.5).text_color(t.foreground).child(byHand)))
-      .when(running && forks, el => el.child(this.forkActions(t, entry, empty)))
       .when(NEEDS_YOU.has(state), el => el.child(h_flex().gap(8).flex_wrap()
         .child(button(t, "resume-here", this.action === "resume" ? "Resuming…" : "Resume", (_e, cx) => this.resume(entry, cx),
           { kind: "solid", icon: "logo", hint: "↵", disabled: this.busy || Boolean(stuck) }))
@@ -1380,6 +1425,7 @@ export default class Revive extends View {
           cx.write_to_clipboard(byHand);
           notify({ title: "Copied", body: byHand, level: "success", timeout: 2500 });
         }, { icon: "copy" })))))
+      .when(showForks, el => el.child(this.forkActions(t, entry, !forkReady)))
       .when(remembers, el => el.child(divider(t)).child(h_flex().gap(12).items_center()
         .child(div().flex_1().min_w(0).child(hint(t, entry.native
           ? nativeSessionNote(entry)
@@ -1389,11 +1435,12 @@ export default class Revive extends View {
   }
 
   forkActions(t, entry, blocked) {
+    const running = entry.state === "running";
     const action = (place, label, key) => button(t, "fork-" + place, this.checking === place ? "Checking…" : label,
       (_e, cx) => this.fork(entry, place, cx),
-      { kind: place === "right" ? "solid" : "outline", icon: "fork-" + place, hint: key, disabled: blocked || this.busy })
+      { kind: running && place === "right" ? "solid" : "outline", icon: "fork-" + place, hint: key, disabled: blocked || this.busy })
       .px(10).gap(7);
-    const showWorktree = AGENTS[entry.rec.agent]?.worktreeFork || entry.worktree?.id;
+    const showWorktree = running && (AGENTS[entry.rec.agent]?.worktreeFork || entry.worktree?.id);
     const worktreeDisabled = this.busy || !entry.worktree?.id || !localSpace();
     return h_flex().gap(8).items_center().flex_wrap()
       .child(action("right", "Fork right", "F"))
