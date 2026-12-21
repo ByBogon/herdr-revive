@@ -84,10 +84,23 @@ function powershell() {
   psExe ??= process.env.REVIVE_PS || (hasCli("pwsh") ? "pwsh" : "powershell");
   return psExe;
 }
+/**
+ * Windows PowerShell 5.1 started from a pwsh 7 shell inherits pwsh's
+ * PSModulePath and cannot load Microsoft.PowerShell.Security (Get-Acl,
+ * Get-ExecutionPolicy). PowerShell 7 keeps its own module path.
+ */
+export function powerShellEnv(exe, env = {}) {
+  const merged = { ...process.env, ...env };
+  const base = String(exe).split(/[\\/]/).pop();
+  if (/^powershell(?:\.exe)?$/i.test(base)) {
+    for (const key of Object.keys(merged)) if (/^psmodulepath$/i.test(key)) delete merged[key];
+  }
+  return merged;
+}
 const psArgs = (script) => ["-NoProfile", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
   Buffer.from(`[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`, "utf16le").toString("base64")];
-const runPs = async (script, env = {}) => (await run(powershell(), psArgs(script), { env: { ...process.env, ...env }, maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 15_000 })).stdout;
-const runPsSync = (script, env = {}, { timeout = 15_000 } = {}) => execFileSync(powershell(), psArgs(script), { env: { ...process.env, ...env }, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout, stdio: ["ignore", "pipe", "ignore"] });
+const runPs = async (script, env = {}) => (await run(powershell(), psArgs(script), { env: powerShellEnv(powershell(), env), maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 15_000 })).stdout;
+const runPsSync = (script, env = {}, { timeout = 15_000 } = {}) => execFileSync(powershell(), psArgs(script), { env: powerShellEnv(powershell(), env), encoding: "utf8", maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout, stdio: ["ignore", "pipe", "ignore"] });
 export const ENGINE = fileURLToPath(import.meta.url);
 /**
  * `hc` by its full path when it can be found (PATH, then ~/.local/bin, where
@@ -157,14 +170,36 @@ async function listTerminals({ localOnly = false } = {}) {
  * shell running a script or a command keeps it, the terminal's own program
  * too (`fish -ic 'claude --resume …'` runs the agent as its child).
  */
-const wrappedAgent = (procs, fgPid) =>
-  [...(procs ?? [])].map(([, p]) => (p.ppid === fgPid ? agentKey(null, p.argv) : null)).find(Boolean) ?? null;
+const childAgentProcess = (procs, fgPid) => {
+  for (const [pid, p] of procs ?? []) {
+    if (p.ppid !== fgPid) continue;
+    const agent = agentKey(null, p.argv);
+    if (agent) return { pid, ppid: p.ppid, since: p.since ?? null, argv: p.argv ?? [], agent };
+  }
+  return null;
+};
+const wrappedAgent = (procs, fgPid) => childAgentProcess(procs, fgPid)?.agent ?? null;
 
-function liveAgent(t, procs = null) {
+/**
+ * The agent process in the terminal, or null: its pid, command line and
+ * start time. On Windows, herdr-core may keep reporting the terminal's own
+ * shell as foreground under a Microsoft Store pwsh (herdr-core#340); a
+ * direct child agent is still running, so look among its children.
+ */
+function liveProcess(t, procs = null) {
   const fg = t.foreground;
   if (!fg?.argv) return null;
-  return agentKey(null, fg.argv) ?? (fg.pid && !promptShell(fg.argv) ? agentKey(t.status?.app) ?? wrappedAgent(procs, fg.pid) : null);
+  const direct = agentKey(null, fg.argv);
+  if (direct) return { agent: direct, pid: fg.pid ?? null, argv: fg.argv, since: fg.pid ? procs?.get(fg.pid)?.since ?? null : null };
+  if (!fg.pid) return null;
+  const child = IS_WIN && promptShell(fg.argv) ? childAgentProcess(procs, fg.pid) : null;
+  if (child) return child;
+  if (promptShell(fg.argv)) return null;
+  const agent = agentKey(t.status?.app) ?? wrappedAgent(procs, fg.pid);
+  return agent ? { agent, pid: fg.pid, argv: fg.argv, since: procs?.get(fg.pid)?.since ?? null } : null;
 }
+
+const liveAgent = (t, procs = null) => liveProcess(t, procs)?.agent ?? null;
 
 // ── hooks ───────────────────────────────────────────────────────────────────
 
@@ -491,7 +526,8 @@ async function outlived(t, pid, session, agentPid) {
   const rec = readRecord(now.labels);
   if (rec?.session !== session) return false;
   const procs = await processes();
-  return liveAgent(now, procs) !== rec.agent || now.foreground?.pid === agentPid;
+  const proc = liveProcess(now, procs);
+  return proc?.agent !== rec.agent || proc?.pid === agentPid;
 }
 
 // ── records read back ───────────────────────────────────────────────────────
@@ -772,10 +808,11 @@ async function inventoryProcesses(terminals, full = false) {
   const procs = full ? await processes() : pids.length ? await processes([...new Set(pids)]) : new Map();
   const lookup = nativeCodexLookup(vetSnapshotFolder, debug);
   for (const t of terminals) {
-    if (liveAgent(t, procs) !== "codex" || !t.foreground.pid) continue;
-    const found = lookup(t, procs.get(t.foreground.pid));
+    const proc = liveProcess(t, procs);
+    if (proc?.agent !== "codex" || !proc.pid) continue;
+    const found = lookup(t, procs.get(proc.pid));
     if (found) t[NATIVE] = {
-      ...found, agent: "codex", shell: t.pid, flags: [], needs: needsOf("codex", t.foreground.argv, process.env),
+      ...found, agent: "codex", shell: t.pid, flags: [], needs: needsOf("codex", proc.argv, process.env),
     };
   }
   return procs;
@@ -790,12 +827,13 @@ const startMs = (since) => { const ms = Date.parse(since ?? ""); return Number.i
  * with `why` when Claude Code's start folder can't be told (`cwd` is then the
  * one it runs in now), or null.
  */
-function runningSession(t, agent, fgSince) {
-  if (!t.foreground?.pid) return null;
+function runningSession(t, agent, procs = null, fgSince = null) {
+  const proc = liveProcess(t, procs);
+  if (!proc?.pid) return null;
   if (t[NATIVE]) return t[NATIVE];
   const dirs = agentDirs();
-  const now = t.foreground.cwd ?? t.cwd ?? null;
-  const session = findSession(agent, { dirs, pid: t.foreground.pid, cwd: now, startedMs: startMs(fgSince), argv: t.foreground.argv });
+  const now = t.foreground?.cwd ?? t.cwd ?? null;
+  const session = findSession(agent, { dirs, pid: proc.pid, cwd: now, startedMs: startMs(proc.since ?? fgSince), argv: proc.argv });
   if (!session) return null;
   // Claude Code files a conversation under the folder it started in, and
   // finds it only from there; the agent may have moved since.
@@ -813,25 +851,31 @@ const foregroundGone = (t, procs) => IS_WIN && Boolean(t.foreground?.pid) && t.f
 
 // Shared by list, capture and restore. PID evidence and hooks recorded during
 // the current process take precedence over a selector passed at startup.
-function currentIdentity(t, agent, rec, since) {
-  const pid = t.foreground?.pid;
+function currentIdentity(t, agent, rec, since, procs = null) {
+  const proc = liveProcess(t, procs);
+  const pid = proc?.pid ?? t.foreground?.pid;
   if (pid && (agent === "claude" || agent === "copilot" || agent === "grok")) {
     const found = findSession(agent, { pid });
     if (found) return found;
   }
   const remembered = rec?.agent === agent ? rec.session : null;
+  const shellSince = procs?.get(t.foreground?.pid)?.since ?? since;
+  const effectiveSince = proc?.since ?? shellSince;
   if (remembered) {
     // SessionStart refreshes the foreground on resume. Older records only
-    // have the time the session was first recorded.
+    // have the time the session was first recorded. Under Store pwsh a hook
+    // stamps the shell while adoption stamps the child agent, so accept both.
     if (rec.foreground) {
-      if (rec.foreground === foregroundStamp(pid, since)) return remembered;
+      if (rec.foreground === foregroundStamp(pid, since)
+        || rec.foreground === foregroundStamp(t.foreground?.pid, shellSince)
+        || rec.foreground === foregroundStamp(proc?.pid, effectiveSince)) return remembered;
     } else {
-      const started = startMs(since);
+      const started = startMs(effectiveSince);
       if (started !== null && rec.at >= started) return remembered;
     }
   }
   if (t[NATIVE]) return t[NATIVE].session;
-  const argv = t.foreground?.argv ?? [];
+  const argv = proc?.argv ?? t.foreground?.argv ?? [];
   const selector = AGENTS[agent]?.resume?.("id", [])?.at(-2);
   const index = argv.lastIndexOf(selector);
   const explicit = agent === "codex" ? codexResumeSession(argv)
@@ -842,16 +886,17 @@ function currentIdentity(t, agent, rec, since) {
     : snapshotId(explicit, agent);
   if (explicitId && !fork) return explicit;
   if (fork && sessionIdentity(agent, explicit) === sessionIdentity(agent, remembered)) return null;
-  if (agent === "codex") return runningSession(t, agent, since)?.session ?? null;
+  if (agent === "codex") return runningSession(t, agent, procs, since)?.session ?? null;
   return null;
 }
 
 function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot = false } = {}) {
   let rec = loadRecord(t.labels, t.address);
   const live = procs && foregroundGone(t, procs) ? null : liveAgent(t, procs);
+  const proc = live ? liveProcess(t, procs) : null;
   // Never attribute the previous occupant's labels to a fresh discovery.
   if (rec && live) {
-    const active = currentIdentity(t, live, rec, fgSince);
+    const active = currentIdentity(t, live, rec, fgSince, procs);
     // The ordinary list can still offer Fork with an unknown config store.
     // Export requires positive evidence that the record belongs to this process.
     if (active ? sessionIdentity(live, active) !== sessionIdentity(rec.agent, rec.session)
@@ -869,10 +914,10 @@ function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot =
   // A live agent nobody recorded yet (started before Revive was installed, or
   // with its hooks off), found from the files it writes (lib/sessions.js).
   if (!rec && live) {
-    const found = runningSession(t, live, fgSince);
+    const found = runningSession(t, live, procs, fgSince);
     if (found) {
       if (t[NATIVE]) entry.native = true;
-      entry.rec = t[NATIVE] ?? { agent: live, session: found.session, cwd: found.cwd, flags: carriedFlags(live, t.foreground.argv), shell: t.pid, auto: true };
+      entry.rec = t[NATIVE] ?? { agent: live, session: found.session, cwd: found.cwd, flags: carriedFlags(live, proc?.argv ?? t.foreground?.argv ?? []), shell: t.pid, auto: true };
       entry.state = "running";
       entry.unrecorded = true;
       // Only a session found for sure can be remembered (`adopt`): false, with
@@ -889,7 +934,7 @@ function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot =
   // An agent running with nothing on record: the dialog still names it, and its folder.
   if (!entry.rec && live) entry.folder = t.foreground?.cwd ?? t.cwd ?? null;
   // Only the focused terminal's card offers Fork, so only it is checked for a running session.
-  if (entry.rec && entry.state === "running" && t.address === focus) entry.forkable = forkable(entry.rec, t.foreground?.pid);
+  if (entry.rec && entry.state === "running" && t.address === focus) entry.forkable = forkable(entry.rec, proc?.pid ?? t.foreground?.pid);
   return entry;
 }
 
@@ -1082,9 +1127,9 @@ async function checkSnapshotEntry(entry) {
   let uncertain = false;
   for (const t of terminals) {
     if (!terminalAddress(t.address) || foregroundGone(t, table) || liveAgent(t, table) !== agent) continue;
-    const since = table.get(t.foreground?.pid)?.since;
+    const since = liveProcess(t, table)?.since ?? table.get(t.foreground?.pid)?.since;
     const rec = readRecord(t.labels);
-    const active = currentIdentity(t, agent, rec, since);
+    const active = currentIdentity(t, agent, rec, since, table);
     // Agent stores can span folders. A newest-file guess is insufficient to
     // rule out a duplicate, even when the other terminal is elsewhere.
     if (!active) uncertain = true;
@@ -1319,8 +1364,8 @@ async function recovery([action, address, key]) {
     const rec = loadRecord(t.labels, t.address);
     const live = foregroundGone(t, procs) ? null : liveAgent(t, procs);
     const fgSince = procs.get(t.foreground?.pid)?.since;
-    let active = live && currentIdentity(t, live, rec, fgSince);
-    if (live && !active) active = live === rec?.agent ? rec.session : runningSession(t, live, fgSince)?.session;
+    let active = live && currentIdentity(t, live, rec, fgSince, procs);
+    if (live && !active) active = live === rec?.agent ? rec.session : runningSession(t, live, procs, fgSince)?.session;
     const identity = active && sessionIdentity(live, active);
     if (identity) running.add(identity);
     if (!terminalAddress(t.address) || (action && t.address !== address)) continue;
@@ -1483,13 +1528,14 @@ const CODEX_UNFOUND = "Revive couldn't verify this Codex session through Herdr C
  */
 function adoption(t, procs) {
   if (readRecord(t.labels)) return null;
-  const agent = liveAgent(t, procs);
-  if (!agent) return null;
-  const argv = t.foreground?.argv ?? [];
+  const proc = liveProcess(t, procs);
+  if (!proc) return null;
+  const { agent } = proc;
+  const argv = proc.argv ?? [];
   // `claude -p` typed in the terminal: it answers and quits, as for the hook.
   if (isOneShot(agent, argv)) return { agent, why: "a one-shot run, with no session to bring back" };
   if (!REMEMBERABLE.includes(agent)) return { agent, why: "only a running Claude Code, Codex or Grok session can be remembered; start it again to record it" };
-  const found = runningSession(t, agent, procs.get(t.foreground?.pid)?.since);
+  const found = runningSession(t, agent, procs, procs.get(t.foreground?.pid)?.since);
   if (!found || !validId(found.session)) return { agent, why: agent === "codex" ? CODEX_UNFOUND : "Revive can't find its session from its files" };
   const { session, cwd } = found;
   if (found.why) return { agent, session, why: found.why };
@@ -1514,7 +1560,7 @@ function adoption(t, procs) {
       since: procs.get(t.pid)?.since ?? null,
       at: Date.now(),
       started: null,
-      foreground: foregroundStamp(t.foreground.pid, procs.get(t.foreground.pid)?.since),
+      foreground: foregroundStamp(proc.pid, proc.since ?? procs.get(t.foreground?.pid)?.since),
       ended: null,
       failed: null,
       resumed: null,
@@ -1532,7 +1578,7 @@ async function adoptRunning({ only = null, dry = false } = {}) {
   const all = await listTerminals();
   const local = all.filter((t) => !t.address.includes("/"));
   if (only && !local.some((t) => t.address === only)) throw new Error(`${only} is not a live terminal on this computer.`);
-  const procs = await inventoryProcesses(local);
+  const procs = await inventoryProcesses(local, true);
   primeOwners(local);
   // Every local terminal is planned, even for `adopt T`: another one finding
   // the same session means neither can be told for sure.
@@ -1798,12 +1844,22 @@ function installMuse(remove) {
  * has, hence the fallback; hasCli says only whether.
  */
 function whichCli(bin, extra = []) {
+  const present = (path) => {
+    if (existsSync(path)) return true;
+    // Microsoft Store aliases under WindowsApps are reparse points: stat and
+    // existsSync see EACCES, but lstat still finds them.
+    if (!IS_WIN) return false;
+    try {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      return Boolean(stat && !stat.isDirectory());
+    } catch { return false; }
+  };
   // Windows: PATH is split by `;`, and a program is `bin.exe`, `bin.cmd`, … (PATHEXT).
   const exts = IS_WIN ? ["", ...(process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
   for (const dir of [...(process.env.PATH ?? "").split(delimiter).filter(Boolean), join(homedir(), ".local", "bin"), ...extra]) {
     for (const ext of exts) {
       const path = join(dir, bin + ext);
-      if (existsSync(path)) return path;
+      if (present(path)) return path;
     }
   }
   return null;
@@ -1860,8 +1916,9 @@ export function psProfile(kind) {
   if (psProfiles[kind] !== undefined) return psProfiles[kind];
   try {
     // Windows PowerShell 5.1 otherwise prints localized paths in its OEM code page.
-    const out = execFileSync(kind === "pwsh" ? "pwsh" : "powershell", psArgs("$PROFILE.CurrentUserCurrentHost"),
-      { encoding: "utf8", timeout: 15_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const exe = kind === "pwsh" ? "pwsh" : "powershell";
+    const out = execFileSync(exe, psArgs("$PROFILE.CurrentUserCurrentHost"),
+      { encoding: "utf8", timeout: 15_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: powerShellEnv(exe) }).trim();
     psProfiles[kind] = isAbsolute(out) ? out : null;
   } catch { psProfiles[kind] = null; /* that PowerShell isn't installed */ }
   return psProfiles[kind];
