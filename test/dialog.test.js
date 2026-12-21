@@ -256,7 +256,7 @@ test("W follows worktree availability, explains disabled forks and keeps saved r
   const { get, key, render, view, host, click } = mount(Revive, [entry]);
   assert.match(labels(get("fork-worktree")), /\bW\b/);
   for (const mode of ["busy", "remote", "no preview", "reason"]) {
-    view.checking = mode === "busy" ? "right" : null;
+    view.checking = mode === "busy" ? { place: "right" } : null;
     host.remote = mode === "remote";
     view.entries = [{ ...entry, worktree: mode === "no preview" ? {} : mode === "reason" ? { reason: "No Git folder" } : preview }];
     assert.equal(get("fork-worktree").pointer, false);
@@ -323,6 +323,216 @@ test("Core sessions qualify for snapshots independently of Remember and fork rec
   key("f");
   await settle({ entries: [native] });
   assert.deepEqual(host.actions, [["terminal.open", {
+    argv: ["codex", "fork", rec.session], folder: rec.cwd, place: "right",
+  }]]);
+});
+
+test("stopped forks check again before opening exactly one destination", async () => {
+  for (const state of ["lost", "interrupted", "failed"]) {
+    const source = { ...entry, state, pid: 42, forkable: true };
+    for (const [key, place] of [["f", "right"], ["d", "down"], ["t", "tab"]]) {
+      for (const viaKey of [false, true]) {
+        const ui = mount(Revive, [source]);
+        assert.ok(ui.get("resume-here").pointer);
+        assert.ok(ui.get("fork-" + place).pointer);
+        assert.match(labels(ui.render()), /Fork starts a separate conversation in the same folder\. File changes are shared\./);
+        assert.equal(find(ui.render(), "fork-worktree"), undefined);
+        ui.key("w");
+        assert.ok(!ui.view.worktreeView);
+        if (viaKey) ui.key(key);
+        else ui.click("fork-" + place);
+        ui.key("f");
+        ui.key("enter");
+        assert.deepEqual(ui.host.actions, []);
+        await ui.settle({ entries: [source] });
+        assert.deepEqual(ui.host.calls, [["list", "--focus", "t1"]]);
+        assert.deepEqual(ui.host.actions, [["terminal.open", {
+          argv: ["codex", "fork", rec.session], folder: rec.cwd, place,
+        }]]);
+      }
+    }
+  }
+});
+
+test("stopped forks stay disabled without verified local evidence and Enter still resumes", async () => {
+  for (const forkable of [false, null, undefined, "yes", 1]) {
+    const source = { ...entry, state: "interrupted", pid: 42 };
+    if (forkable !== undefined) source.forkable = forkable;
+    const ui = mount(Revive, [source]);
+    for (const place of ["right", "down", "tab"]) assert.equal(ui.get("fork-" + place).pointer, false);
+    for (const place of ["right", "down", "tab"]) ui.click("fork-" + place);
+    for (const key of ["f", "d", "t"]) ui.key(key);
+    assert.deepEqual(ui.host.calls, []);
+    assert.deepEqual(ui.host.actions, []);
+    assert.match(labels(ui.render()), /Revive couldn't verify this conversation locally\. Fork is unavailable\./);
+    ui.key("enter");
+    await ui.settle({});
+    assert.deepEqual(ui.host.calls, [["resume", "t1"]]);
+    assert.deepEqual(ui.host.actions, [["pane.focus", { terminal: "t1" }]]);
+  }
+});
+
+test("stopped forks explain folder and launch blockers once", async () => {
+  for (const forkable of [true, false]) {
+    const noFolder = mount(Revive, [{ ...entry, state: "lost", pid: 42, forkable, rec: { ...rec, cwd: null } }]);
+    assert.equal(noFolder.get("fork-right").pointer, false);
+    noFolder.click("fork-right");
+    assert.deepEqual(noFolder.host.actions, []);
+    assert.match(labels(noFolder.render()), /Fork needs a recorded working folder\./);
+    assert.doesNotMatch(labels(noFolder.render()), /couldn't verify this conversation locally/);
+
+    const refused = mount(Revive, [{ ...entry, state: "lost", pid: 42, forkable,
+      rec: { ...rec, cwdRefused: "/repo" } }]);
+    assert.equal(refused.get("fork-right").pointer, false);
+    refused.click("fork-right");
+    assert.deepEqual(refused.host.actions, []);
+    const refusedText = labels(refused.render());
+    assert.match(refusedText, /Its folder \/repo is missing, not yours, or writable by others, so it isn't resumed here\./);
+    assert.equal((refusedText.match(/Its folder \/repo is missing/g) ?? []).length, 1);
+    assert.doesNotMatch(refusedText, /couldn't verify this conversation locally/);
+  }
+
+  const needs = mount(Revive, [{ ...entry, state: "failed", pid: 42, forkable: false,
+    rec: { ...rec, needs: ["API_KEY"] } }]);
+  for (const place of ["right", "down", "tab"]) assert.equal(needs.get("fork-" + place).pointer, false);
+  needs.click("fork-right");
+  needs.key("f");
+  assert.deepEqual(needs.host.actions, []);
+  const needsText = labels(needs.render());
+  assert.equal((needsText.match(/It ran with API_KEY/g) ?? []).length, 1);
+  assert.doesNotMatch(needsText, /couldn't verify this conversation locally/);
+  assert.ok(needs.get("copy-command"));
+});
+
+test("stopped agents without a fork command keep only Resume", async () => {
+  const source = { ...entry, state: "interrupted", pid: 42, forkable: true, rec: { ...rec, agent: "copilot" } };
+  const ui = mount(Revive, [source]);
+  assert.equal(find(ui.render(), "fork-right"), undefined);
+  assert.equal(find(ui.render(), "fork-down"), undefined);
+  assert.equal(find(ui.render(), "fork-tab"), undefined);
+  const text = labels(ui.render());
+  assert.doesNotMatch(text, /can't fork a session/);
+  assert.doesNotMatch(text, /couldn't verify this conversation locally/);
+  assert.ok(ui.get("resume-here").pointer);
+  ui.key("enter");
+  await ui.settle({});
+  assert.deepEqual(ui.host.calls, [["resume", "t1"]]);
+  assert.deepEqual(ui.host.actions, [["pane.focus", { terminal: "t1" }]]);
+});
+
+test("running forks still open directly when evidence is unknown", () => {
+  for (const forkable of [null, undefined]) {
+    const source = { ...entry, forkable };
+    const ui = mount(Revive, [source]);
+    assert.ok(ui.get("fork-right").pointer);
+    ui.click("fork-right");
+    assert.deepEqual(ui.host.calls, []);
+    assert.deepEqual(ui.host.actions, [["terminal.open", {
+      argv: ["codex", "fork", rec.session], folder: rec.cwd, place: "right",
+    }]]);
+  }
+});
+
+test("stopped forks require a local destination before and after checking", async () => {
+  const source = { ...entry, state: "lost", pid: 42, forkable: true };
+  const ui = mount(Revive, [source]);
+  ui.host.remote = true;
+  assert.equal(ui.get("fork-right").pointer, false);
+  assert.match(labels(ui.render()), /Switch to a local space/);
+  ui.key("t");
+  await ui.settle();
+  assert.deepEqual(ui.host.calls, []);
+  ui.host.remote = false;
+  ui.key("t");
+  ui.host.remote = true;
+  await ui.settle({ entries: [source] });
+  assert.deepEqual(ui.host.actions, []);
+  assert.equal(ui.view.busy, false);
+});
+
+test("leaving the stopped card during verification cancels the fork", async () => {
+  const source = { ...entry, state: "lost", pid: 42, forkable: true };
+  for (const key of ["escape", "m"]) {
+    const ui = mount(Revive, [source]);
+    ui.key("f");
+    ui.key(key);
+    await ui.settle({ entries: [source] }, ...(key === "m" ? [{}] : []));
+    assert.deepEqual(ui.host.actions, [], key);
+    assert.equal(ui.view.busy, false);
+  }
+});
+
+test("a cancelled check cannot launch or clear a newer fork", async () => {
+  const source = { ...entry, state: "lost", pid: 42, forkable: true };
+  const ui = mount(Revive, [source]);
+  ui.key("f");
+  ui.key("m");
+  ui.key("escape");
+  ui.key("t");
+  await ui.settle({ entries: [source] }, {}, { entries: [source] });
+  assert.deepEqual(ui.host.actions.map(([, options]) => options.place), ["tab"]);
+});
+
+test("a rejected stopped fork stays open and can be retried", async () => {
+  const source = { ...entry, state: "lost", pid: 42, forkable: true };
+  const ui = mount(Revive, [source]);
+  ui.host.rejectOpen = true;
+  ui.key("d");
+  await ui.settle({ entries: [source] });
+  assert.ok(!ui.host.closed);
+  assert.match(labels(ui.render()), /Herdr rejected the terminal request/);
+  assert.equal(ui.view.busy, false);
+  ui.host.rejectOpen = false;
+  ui.key("d");
+  await ui.settle({ entries: [source] });
+  assert.ok(ui.host.closed);
+});
+
+test("stopped forks reject changed evidence and retry once", async () => {
+  const source = { ...entry, state: "interrupted", pid: 42, forkable: true };
+  const changed = [
+    ["no entry", []],
+    ["address", [{ ...source, address: "t2" }]],
+    ["PID", [{ ...source, pid: 43 }]],
+    ["state", [{ ...source, state: "lost" }]],
+    ["agent", [{ ...source, rec: { ...rec, agent: "claude" } }]],
+    ["session", [{ ...source, rec: { ...rec, session: "second" } }]],
+    ["folder", [{ ...source, rec: { ...rec, cwd: "/other" } }]],
+    ["launch flags", [{ ...source, rec: { ...rec, flags: ["-m", "gpt-5"] } }]],
+    ["new blocker", [{ ...source, rec: { ...rec, needs: ["API_KEY"] } }]],
+    ["native", [{ ...source, native: true }]],
+    ["unrecorded", [{ ...source, unrecorded: true }]],
+    ["lost evidence", [{ ...source, forkable: false }]],
+  ];
+  for (const [name, entries] of changed) {
+    const ui = mount(Revive, [source]);
+    ui.click("fork-right");
+    await ui.settle({ entries });
+    assert.deepEqual(ui.host.actions, [], name);
+    assert.equal(ui.host.closed, undefined, name);
+    assert.match(labels(ui.render()), /Session changed or unavailable\. Refresh and try again\./, name);
+    assert.equal(ui.view.busy, false, name);
+    ui.click("fork-right");
+    await ui.settle({ entries: [source] });
+    assert.deepEqual(ui.host.calls, [["list", "--focus", "t1"], ["list", "--focus", "t1"]], name);
+    assert.deepEqual(ui.host.actions, [["terminal.open", {
+      argv: ["codex", "fork", rec.session], folder: rec.cwd, place: "right",
+    }]], name);
+  }
+});
+
+test("stopped fork recheck failures keep the dialog open with guidance", async () => {
+  const source = { ...entry, state: "failed", pid: 42, forkable: true };
+  const ui = mount(Revive, [source]);
+  ui.click("fork-right");
+  await ui.settle(new Error("engine down"));
+  assert.deepEqual(ui.host.actions, []);
+  assert.equal(ui.host.closed, undefined);
+  assert.match(labels(ui.render()), /Session changed or unavailable\. Refresh and try again\./);
+  assert.equal(ui.view.busy, false);
+  ui.click("fork-right");
+  await ui.settle({ entries: [source] });
+  assert.deepEqual(ui.host.actions, [["terminal.open", {
     argv: ["codex", "fork", rec.session], folder: rec.cwd, place: "right",
   }]]);
 });
