@@ -732,6 +732,78 @@ test("a Windows Store pwsh prompt shell finds its direct child agent: list, resu
   assert.equal(JSON.parse(checked.stdout).unremembered, 1);
 });
 
+test("a shell-stamped Store pwsh record does not hide a newer child's explicit resume", () => {
+  const root = temp("store-resume-selector");
+  const home = join(root, "home");
+  const work = join(root, "work");
+  mkdirSync(work, { recursive: true });
+  const log = join(root, "calls.jsonl");
+  writeFileSync(log, "");
+  const old = "11111111-2222-4333-8444-555566667777";
+  const next = "22222222-3333-4444-8555-666677778888";
+  const labels = {
+    "revive.agent": "codex",
+    "revive.session": old,
+    "revive.cwd": work,
+    "revive.flags": "[]",
+    "revive.shell": "800",
+    "revive.since": "2026-01-01T00:00:00.000Z",
+    "revive.foreground": "800:2026-01-01T00:00:00.000Z",
+    // The old session was recorded before the new child process started.
+    "revive.at": String(Date.parse("2026-01-01T00:00:04.000Z")),
+    "revive.auto": "1",
+  };
+  const r = spawnSync(process.execPath, ["--import", STORE_SHELL, ENGINE, "list", "--focus", "t1"], {
+    encoding: "utf8",
+    env: {
+      ...process.env, TEST_HOME: home, TEST_WORK: work, CALL_LOG: log,
+      TERMINAL_LABELS: JSON.stringify(labels),
+      CHILD_COMMAND: `"C:\\Users\\me\\.local\\bin\\codex.exe" resume ${next}`,
+      REVIVE_PWSH_PROFILE: join(home, "pwsh-profile.ps1"),
+      REVIVE_POWERSHELL_PROFILE: join(home, "powershell-profile.ps1"),
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const entry = JSON.parse(r.stdout).entries.find((e) => e.address === "t1");
+  assert.equal(entry.live, "codex");
+  assert.equal(entry.rec, null, "the older shell-stamped record is not the child's session");
+});
+
+test("a Store pwsh /clear settles with the child agent's pid and forgets the cleared session", () => {
+  const root = temp("store-clear");
+  const home = join(root, "home");
+  const work = join(root, "work");
+  mkdirSync(work, { recursive: true });
+  const log = join(root, "calls.jsonl");
+  writeFileSync(log, "");
+  const labels = {
+    "revive.agent": "copilot",
+    "revive.session": ID,
+    "revive.cwd": work,
+    "revive.flags": "[]",
+    "revive.shell": "800",
+    "revive.since": "2026-01-01T00:00:00.000Z",
+    "revive.foreground": "800:2026-01-01T00:00:00.000Z",
+    "revive.at": String(Date.now()),
+  };
+  const r = spawnSync(process.execPath, ["--import", STORE_SHELL, ENGINE, "hook"], {
+    encoding: "utf8",
+    input: JSON.stringify({ hook_event_name: "SessionEnd", session_id: ID, reason: "user_exit" }),
+    env: {
+      ...process.env, TEST_HOME: home, TEST_WORK: work, CALL_LOG: log, HC_TERMINAL_ID: "t1",
+      TERMINAL_LABELS: JSON.stringify(labels),
+      CHILD_COMMAND: '"C:\\Users\\me\\.local\\bin\\copilot.exe"',
+      HOOK_ANCESTRY: "1", REVIVE_SETTLE_MS: "0",
+      REVIVE_PWSH_PROFILE: join(home, "pwsh-profile.ps1"),
+      REVIVE_POWERSHELL_PROFILE: join(home, "powershell-profile.ps1"),
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const cleared = calls.filter((c) => c.cmd === "label" && c.args.some((arg) => arg.startsWith("revive.session=")));
+  assert.ok(cleared.length, "the cleared session must be forgotten");
+});
+
 test("labels written for a Windows terminal read back the same", () => {
   const labels = Object.fromEntries(labelArgs({ agent: "claude", session: ID, cwd: "C:\\w\\x", flags: JSON.stringify(["--model", "opus"]), shell: 100, since: "2026-11-16T10:00:00.0000000Z" }).map((a) => a.split(/=(.*)/s).slice(0, 2)));
   const rec = readRecord(labels);

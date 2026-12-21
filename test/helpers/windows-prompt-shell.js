@@ -30,10 +30,14 @@ const terminal = {
   },
   labels: JSON.parse(process.env.TERMINAL_LABELS || "{}"),
 };
+const childCommand = process.env.CHILD_COMMAND || '"C:\\Users\\me\\.local\\bin\\claude.exe" --model opus';
 const rows = [
   { p: 800, pp: 1, s: S0, c: '"C:\\Program Files\\WindowsApps\\pwsh.exe" -NoExit -Command "$global:__hc_prompt = $function:prompt"' },
-  { p: 801, pp: 800, s: S1, c: '"C:\\Users\\me\\.local\\bin\\claude.exe" --model opus' },
+  { p: 801, pp: 800, s: S1, c: childCommand },
 ];
+if (process.env.HOOK_ANCESTRY === "1") {
+  rows.push({ p: process.ppid, pp: 801, s: S1, c: '"node" hook' });
+}
 const owners = (env) => JSON.stringify(Object.fromEntries(JSON.parse(env.REVIVE_PATHS).map((path) => [path, true])));
 const processes = (env) => {
   const asked = env.REVIVE_PIDS ? new Set(env.REVIVE_PIDS.split(",").map(Number)) : null;

@@ -408,7 +408,7 @@ async function hook(args = []) {
     // their AGENTS entries.
     const action = endAction(rec.agent, payload.reason);
     if (action === "forget") await label(t, clearArgs());
-    else if (action === "settle") await settleLater(t, terminal.pid, session, target);
+    else if (action === "settle") await settleLater(t, terminal.pid, session, owner.agent ?? target);
   }
 }
 
@@ -866,9 +866,15 @@ function currentIdentity(t, agent, rec, since, procs = null) {
     // have the time the session was first recorded. Under Store pwsh a hook
     // stamps the shell while adoption stamps the child agent, so accept both.
     if (rec.foreground) {
-      if (rec.foreground === foregroundStamp(pid, since)
-        || rec.foreground === foregroundStamp(t.foreground?.pid, shellSince)
-        || rec.foreground === foregroundStamp(proc?.pid, effectiveSince)) return remembered;
+      // A child agent's own stamp identifies that generation. The shell's
+      // stamp survives every child: it belongs to this child only if the record
+      // was made after that child started.
+      const child = Boolean(proc?.pid && t.foreground?.pid && proc.pid !== t.foreground.pid);
+      const childStart = startMs(proc?.since);
+      if (rec.foreground === foregroundStamp(proc?.pid, effectiveSince)
+        || rec.foreground === foregroundStamp(pid, since)) return remembered;
+      if (rec.foreground === foregroundStamp(t.foreground?.pid, shellSince)
+        && (!child || (childStart !== null && rec.at >= childStart))) return remembered;
     } else {
       const started = startMs(effectiveSince);
       if (started !== null && rec.at >= started) return remembered;
