@@ -103,7 +103,7 @@ const canForkFromCard = (entry) => {
   if (!rec || !canFork(rec.agent) || unforkable(rec)) return false;
   if (entry.state === "running") return entry.forkable !== false;
   return NEEDS_YOU.has(entry.state) && !entry.unrecorded && !entry.native &&
-    Boolean(rec.cwd) && entry.forkable === true;
+    Boolean(rec.cwd) && entry.forkable === true && localSpace();
 };
 const GROUPS = {
   recoverable: { name: "Recoverable", color: (t) => t.ansi3, verb: "Resume" },
@@ -386,7 +386,10 @@ export default class Revive extends View {
     });
   }
 
-  close() { closeOverlay(props().overlay); }
+  close() {
+    this.checking = null;
+    closeOverlay(props().overlay);
+  }
 
   current() { return this.entries.find((e) => e.address === this.focus) ?? null; }
 
@@ -396,49 +399,40 @@ export default class Revive extends View {
     if (this.busy || !canForkFromCard(entry)) return;
     const argv = command(entry?.rec, "fork");
     if (!argv) return;
-    const open = (source = entry, launch = argv) => {
+    if (!entry.native && entry.state === "running") {
       this.close();
-      run("terminal.open", { argv: launch, folder: source.rec.cwd ?? undefined, place });
-    };
-    if (!entry.native && entry.state === "running") return open();
-    // The daemon can switch conversations while the dialog is open.
-    this.checking = place;
-    this.note = null;
-    cx.notify();
-    if (entry.native) {
-      cx.spawn(async (cx) => {
-        try {
-          const { entries } = await snapshotEngine("list", "--focus", entry.address);
-          const fresh = entries.find(e => e.address === entry.address);
-          if (!fresh?.native || !fresh.forkable || fresh.pid !== entry.pid || fresh.rec.session !== entry.rec.session ||
-              fresh.rec.cwd !== entry.rec.cwd || unforkable(fresh.rec)) throw new Error("Session changed. Refresh and try again.");
-          open();
-        } catch (error) {
-          this.note = { level: "error", text: error.message };
-        } finally {
-          this.checking = null;
-          cx.notify();
-        }
-      });
+      run("terminal.open", { argv, folder: entry.rec.cwd ?? undefined, place });
       return;
     }
-    // A stopped card can become stale between refreshes: check identity and
-    // effective command again before opening the destination.
+    // Native conversations can switch and stopped records can go stale.
+    const request = { place };
+    this.checking = request;
+    this.note = null;
+    cx.notify();
     cx.spawn(async (cx) => {
       try {
         const { entries } = await snapshotEngine("list", "--focus", entry.address);
-        const fresh = Array.isArray(entries) ? entries.find(e => e.address === entry.address) : undefined;
-        const launch = command(fresh?.rec, "fork");
-        if (!fresh || !canForkFromCard(fresh) || fresh.state !== entry.state || fresh.pid !== entry.pid ||
+        if (this.checking !== request) return; // The user left the card while checking.
+        const fresh = entries.find(e => e.address === entry.address);
+        if (entry.native) {
+          if (!fresh?.native || !fresh.forkable || fresh.pid !== entry.pid || fresh.rec.session !== entry.rec.session ||
+              fresh.rec.cwd !== entry.rec.cwd || unforkable(fresh.rec)) throw new Error("Session changed. Refresh and try again.");
+        } else if (!canForkFromCard(fresh) || fresh.state !== entry.state || fresh.pid !== entry.pid ||
             fresh.rec.agent !== entry.rec.agent || fresh.rec.session !== entry.rec.session ||
-            fresh.rec.cwd !== entry.rec.cwd || !launch || JSON.stringify(launch) !== JSON.stringify(argv)) {
+            fresh.rec.cwd !== entry.rec.cwd || JSON.stringify(command(fresh.rec, "fork")) !== JSON.stringify(argv)) {
           throw new Error(FORK_CHANGED_NOTE);
         }
-        open(fresh, launch);
-      } catch {
-        this.note = { level: "error", text: FORK_CHANGED_NOTE };
+        try {
+          await run("terminal.open", { argv, folder: fresh.rec.cwd ?? undefined, place });
+        } catch {
+          if (this.checking === request) this.note = { level: "error", text: "Herdr rejected the terminal request. Try again." };
+          return;
+        }
+        if (this.checking === request) this.close();
+      } catch (error) {
+        if (this.checking === request) this.note = { level: "error", text: entry.native ? error.message : FORK_CHANGED_NOTE };
       } finally {
-        this.checking = null;
+        if (this.checking === request) this.checking = null;
         cx.notify();
       }
     });
@@ -776,6 +770,7 @@ export default class Revive extends View {
 
   /** The reboot messages page. Its text areas are made once the engine has said what is saved. */
   openMessages(cx) {
+    this.checking = null;
     this.page = "messages";
     this.note = null;
     if (!checking()) this.loadMessages(cx);
@@ -1380,6 +1375,7 @@ export default class Revive extends View {
       : forkReady ? FORK_STOPPED_NOTE
       : stuck?.folder || stuck?.needs ? null
       : !rec.cwd ? FORK_NO_FOLDER_NOTE
+      : !localSpace() ? "Switch to a local space to fork this session."
       : FORK_UNVERIFIED_NOTE;
     const byHand = stuck?.needs ? needsCommand(rec, { dialect: onWindows() ? "pwsh" : "posix" }) : null;
     // Not recorded when it started, and a session the engine can find for
@@ -1436,7 +1432,7 @@ export default class Revive extends View {
 
   forkActions(t, entry, blocked) {
     const running = entry.state === "running";
-    const action = (place, label, key) => button(t, "fork-" + place, this.checking === place ? "Checking…" : label,
+    const action = (place, label, key) => button(t, "fork-" + place, this.checking?.place === place ? "Checking…" : label,
       (_e, cx) => this.fork(entry, place, cx),
       { kind: running && place === "right" ? "solid" : "outline", icon: "fork-" + place, hint: key, disabled: blocked || this.busy })
       .px(10).gap(7);

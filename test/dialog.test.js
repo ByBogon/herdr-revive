@@ -256,7 +256,7 @@ test("W follows worktree availability, explains disabled forks and keeps saved r
   const { get, key, render, view, host, click } = mount(Revive, [entry]);
   assert.match(labels(get("fork-worktree")), /\bW\b/);
   for (const mode of ["busy", "remote", "no preview", "reason"]) {
-    view.checking = mode === "busy" ? "right" : null;
+    view.checking = mode === "busy" ? { place: "right" } : null;
     host.remote = mode === "remote";
     view.entries = [{ ...entry, worktree: mode === "no preview" ? {} : mode === "reason" ? { reason: "No Git folder" } : preview }];
     assert.equal(get("fork-worktree").pointer, false);
@@ -431,6 +431,61 @@ test("running forks still open directly when evidence is unknown", () => {
       argv: ["codex", "fork", rec.session], folder: rec.cwd, place: "right",
     }]]);
   }
+});
+
+test("stopped forks require a local destination before and after checking", async () => {
+  const source = { ...entry, state: "lost", pid: 42, forkable: true };
+  const ui = mount(Revive, [source]);
+  ui.host.remote = true;
+  assert.equal(ui.get("fork-right").pointer, false);
+  assert.match(labels(ui.render()), /Switch to a local space/);
+  ui.key("t");
+  await ui.settle();
+  assert.deepEqual(ui.host.calls, []);
+  ui.host.remote = false;
+  ui.key("t");
+  ui.host.remote = true;
+  await ui.settle({ entries: [source] });
+  assert.deepEqual(ui.host.actions, []);
+  assert.equal(ui.view.busy, false);
+});
+
+test("leaving the stopped card during verification cancels the fork", async () => {
+  const source = { ...entry, state: "lost", pid: 42, forkable: true };
+  for (const key of ["escape", "m"]) {
+    const ui = mount(Revive, [source]);
+    ui.key("f");
+    ui.key(key);
+    await ui.settle({ entries: [source] }, ...(key === "m" ? [{}] : []));
+    assert.deepEqual(ui.host.actions, [], key);
+    assert.equal(ui.view.busy, false);
+  }
+});
+
+test("a cancelled check cannot launch or clear a newer fork", async () => {
+  const source = { ...entry, state: "lost", pid: 42, forkable: true };
+  const ui = mount(Revive, [source]);
+  ui.key("f");
+  ui.key("m");
+  ui.key("escape");
+  ui.key("t");
+  await ui.settle({ entries: [source] }, {}, { entries: [source] });
+  assert.deepEqual(ui.host.actions.map(([, options]) => options.place), ["tab"]);
+});
+
+test("a rejected stopped fork stays open and can be retried", async () => {
+  const source = { ...entry, state: "lost", pid: 42, forkable: true };
+  const ui = mount(Revive, [source]);
+  ui.host.rejectOpen = true;
+  ui.key("d");
+  await ui.settle({ entries: [source] });
+  assert.ok(!ui.host.closed);
+  assert.match(labels(ui.render()), /Herdr rejected the terminal request/);
+  assert.equal(ui.view.busy, false);
+  ui.host.rejectOpen = false;
+  ui.key("d");
+  await ui.settle({ entries: [source] });
+  assert.ok(ui.host.closed);
 });
 
 test("stopped forks reject changed evidence and retry once", async () => {
