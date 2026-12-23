@@ -199,6 +199,7 @@ latest release* when a newer release is out. To do it:
 | `mods/revive/lib/update.js` | Dialog only: the installed `VERSION` and the daily check for a newer release |
 | `mods/revive/lib/runtime.js` | Dialog only: engine execution and Windows-to-Linux path conversion in Herdr's WSL mode |
 | `mods/revive/lib/native.js` | Engine only. Match local Herdr Core resume records to running Codex sessions |
+| `mods/revive/lib/powershell.js` | Engine only: the environment to start PowerShell with on Windows |
 | `mods/revive/lib/sessions.js` | Engine only: finding a running agent's session from the files it writes, for one nobody recorded, and the folder a Claude Code one started in |
 | `mods/revive/revive.mjs` | The engine, run with the person's Node: hooks, the shell check, list, resume, adopt, install |
 | `mods/revive/lib/extension.js` | Extensions only: what pi's and omp's extensions share (running `revive.mjs hook` one at a time, the SIGTERM/SIGHUP listener) |

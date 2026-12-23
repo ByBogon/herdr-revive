@@ -53,6 +53,7 @@ import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSe
 import { canStartWorktree, inspectWorktree, reconcileWorktree, submitWorktreeOperation } from "./lib/worktree.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { nativeCodexLookup } from "./lib/native.js";
+import { powerShellEnv } from "./lib/powershell.js";
 import { VERSION } from "./lib/update.js";
 import {
   deleteSnapshot, listSnapshots, readSnapshot, saveSnapshot, snapshotAgent, snapshotFlags,
@@ -83,19 +84,6 @@ let psExe;
 function powershell() {
   psExe ??= process.env.REVIVE_PS || (hasCli("pwsh") ? "pwsh" : "powershell");
   return psExe;
-}
-/**
- * Windows PowerShell 5.1 started from a pwsh 7 shell inherits pwsh's
- * PSModulePath and cannot load Microsoft.PowerShell.Security (Get-Acl,
- * Get-ExecutionPolicy). PowerShell 7 keeps its own module path.
- */
-export function powerShellEnv(exe, env = {}) {
-  const merged = { ...process.env, ...env };
-  const base = String(exe).split(/[\\/]/).pop();
-  if (/^powershell(?:\.exe)?$/i.test(base)) {
-    for (const key of Object.keys(merged)) if (/^psmodulepath$/i.test(key)) delete merged[key];
-  }
-  return merged;
 }
 const psArgs = (script) => ["-NoProfile", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
   Buffer.from(`[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`, "utf16le").toString("base64")];

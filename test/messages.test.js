@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, symlin
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS, BOOT_SLACK_MS, bootTime, messagesFile, readMessages, writeMessages, rebooted, greeting } from "../mods/revive/lib/messages.js";
+import { breakModulePath } from "./helpers/broken-module-path.js";
 import { POSIX_HARNESS, WINDOWS, WINDOWS_ONLY } from "./helpers/platform.js";
 
 // A folder only this user can change: the file is read only from one. On
@@ -68,6 +69,13 @@ test("Windows refuses to save messages with shared inherited access", WINDOWS_ON
   const file = join(d, "state", "messages.json");
   assert.throws(() => writeMessages(file, { pre: "Private" }), /private|unsafe/i);
   assert.equal(existsSync(file), false);
+});
+
+test("Windows reads the settings when PSModulePath comes from PowerShell 7", WINDOWS_ONLY, (t) => {
+  const file = join(dir(), "messages.json");
+  writeFileSync(file, JSON.stringify({ postOn: true }));
+  breakModulePath(t);
+  assert.equal(readMessages(file).postOn, true);
 });
 
 test("the file is written private to this user, and leaves no temporary file behind", POSIX_HARNESS, () => {

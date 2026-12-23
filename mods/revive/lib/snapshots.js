@@ -5,6 +5,7 @@ import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { AGENTS, validId, sessionIdentity } from "./core.js";
+import { powerShellEnv } from "./powershell.js";
 
 const uuid = (s) => typeof s === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s);
 const clean = (value, limit) => typeof value === "string" && value.length > 0 && value.length <= limit
@@ -113,12 +114,16 @@ while ($p) {
 }
 `;
 
+// Always Windows PowerShell 5.1, which every Windows has.
+const windowsPowerShell = () => join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+
 function privateWindowsPath(path, target = true) {
   if (!snapshotFolder(path, true)) return false;
+  const exe = windowsPowerShell();
   try {
-    execFileSync(join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    execFileSync(exe,
       ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(WIN_PRIVATE, "utf16le").toString("base64")], {
-        env: { ...process.env, REVIVE_SNAPSHOT_PATH: path, REVIVE_SNAPSHOT_TARGET: target ? "1" : "0" },
+        env: powerShellEnv(exe, { REVIVE_SNAPSHOT_PATH: path, REVIVE_SNAPSHOT_TARGET: target ? "1" : "0" }),
         stdio: ["ignore", "ignore", process.env.REVIVE_DEBUG ? "inherit" : "ignore"], windowsHide: true, timeout: 15_000,
       });
     return true;
@@ -318,12 +323,13 @@ function sameOwner(match) {
   try { process.kill(pid, 0); }
   catch (err) { if (err.code === "ESRCH") return false; }
   try {
+    const exe = win ? windowsPowerShell() : "/bin/ps";
     const options = { encoding: "utf8", timeout: 3000, windowsHide: true,
-      env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"] };
+      env: powerShellEnv(exe, { LC_ALL: "C" }), stdio: ["ignore", "pipe", "ignore"] };
     const start = win
-      ? Number(execFileSync(join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ? Number(execFileSync(exe,
         ["-NoProfile", "-NonInteractive", "-Command", `([DateTimeOffset](Get-Process -Id ${pid}).StartTime).ToUnixTimeMilliseconds()`], options))
-      : Date.parse(execFileSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], options).trim());
+      : Date.parse(execFileSync(exe, ["-p", String(pid), "-o", "lstart="], options).trim());
     // A PID assigned after the original engine started belongs to a new owner.
     return !Number.isFinite(start) || start <= Number(match[2]) + 1000;
   } catch { return true; }
