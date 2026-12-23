@@ -1091,13 +1091,13 @@ export function command(rec, kind = "resume", { unattended = false, greeting = n
 /**
  * Whether the post-reboot message can go on the resume command line as the
  * agent's first prompt, the only way it is given. Not for an agent without
- * one (`greet`), an omp restore (no prompt there), a message that would read
- * as a flag, or PowerShell, whose quoting of a native command's arguments
- * differs between versions: those resume without it.
+ * one (`greet`), an omp restore (no prompt there) or a message that would read
+ * as a flag: those resume without it. In PowerShell the agent's program has a
+ * say too, which only the script can ask (`psGreeting`).
  */
-export function greetsInline(rec, msg, { dialect = "posix" } = {}) {
+export function greetsInline(rec, msg) {
   if (typeof msg !== "string" || !msg.trim() || msg.trimStart().startsWith("-")) return false;
-  if (dialectOf(dialect) === "pwsh" || restores(rec)) return false;
+  if (restores(rec)) return false;
   return typeof AGENTS[rec?.agent]?.greet === "function";
 }
 
@@ -1371,7 +1371,7 @@ export function resumeLine(rec, { unattended = false, dialect = "posix", greetin
   if (!argv) return "";
   // The greeting is the person's own text: always in single quotes, since
   // shQuote leaves a plain word bare and zsh expands a bare `=word` or a
-  // global alias. PowerShell never carries it (greetsInline).
+  // global alias. resumeScriptPwsh adds PowerShell's itself.
   const greet = !pwsh && unattended && greetsInline(rec, greeting) ? AGENTS[rec.agent].greet(greeting).map(sqQuote) : [];
   if (dialectOf(dialect) === "pwsh") return `${rec.cwd ? `Set-Location -LiteralPath ${psQuote(rec.cwd)}; ` : ""}${psJoin(argv)}`;
   // Only this agent process inherits the original flags, so its SessionStart
@@ -1460,6 +1460,42 @@ const PS_UTF8_ON = [
 ];
 const PS_UTF8_OFF = "try { [Console]::OutputEncoding = $__revive_oe } catch {}";
 
+/**
+ * A message as PowerShell before 7.3 must be given it: it puts an argument on
+ * the program's command line as it is, in quotes when it has a space, so its
+ * own `"` need a backslash, and backslashes before one are doubled. Windows
+ * PowerShell 5.1 (`desktop`) also leaves the last backslashes to escape the
+ * closing quote it adds; 6 and later double those themselves.
+ */
+function psOldArgument(text, { desktop = false } = {}) {
+  const escaped = text.replace(/(\\*)"/g, '$1$1\\"');
+  return desktop && /\s/.test(text) ? escaped.replace(/\\+$/, "$&$&") : escaped;
+}
+
+/**
+ * The lines that put the post-reboot message in `$__revive_a`, for the agent's
+ * command line, and say so; it stays empty when the agent can't be given it.
+ * Decided as the script runs, since it depends on what the agent's name means
+ * there. A .cmd or .bat is out: cmd reads its arguments again, so an `&` in
+ * the message would start a command. So is a function or an alias, which could
+ * hand it to one. From 7.3 on the arguments are passed whole, whatever the
+ * person set, in this script's own scope; before that they are escaped here.
+ */
+function psGreeting(rec, program, greeting) {
+  const words = (msg) => `@(${AGENTS[rec.agent].greet(msg).map(psString).join(", ")})`;
+  return [
+    "  $__revive_a = @()",
+    `  $__revive_c = Get-Command ${psQuote(program)} -ErrorAction Ignore | Select-Object -First 1`,
+    "  if ($__revive_c.CommandType -eq 'ExternalScript' -or ($__revive_c.CommandType -eq 'Application' -and $__revive_c.Name -match '\\.(exe|com)$')) {",
+    "    $__revive_v = $PSVersionTable.PSVersion",
+    `    if ($__revive_v.Major -lt 6) { $__revive_a = ${words(psOldArgument(greeting, { desktop: true }))} }`,
+    `    elseif ($__revive_v.Major -eq 6 -or ($__revive_v.Major -eq 7 -and $__revive_v.Minor -lt 3)) { $__revive_a = ${words(psOldArgument(greeting))} }`,
+    `    else { $PSNativeCommandArgumentPassing = 'Windows'; $__revive_a = ${words(greeting)} }`,
+    `    ${psLine([["dim", GREETING_NOTE]])}`,
+    "  }",
+  ];
+}
+
 /** What `check` prints for a session it won't resume by itself, in either dialect. */
 export function notResumingLine(rec, why, { dialect = "posix" } = {}) {
   const parts = [
@@ -1478,9 +1514,10 @@ export function notResumingLine(rec, why, { dialect = "posix" } = {}) {
  * on Windows the console is the shell's while its profile runs, and the agent
  * inherits it. Everything runs in a script block, so its variables don't stay
  * in the person's session; a folder that can't be entered stops it before
- * the agent starts.
+ * the agent starts. `greeting`: the post-reboot message, where the agent
+ * takes one.
  */
-export function resumeScriptPwsh(rec, engine) {
+export function resumeScriptPwsh(rec, engine, { greeting = null } = {}) {
   const argv = command(rec, "resume", { unattended: true });
   if (!argv) return "";
   const name = AGENTS[rec.agent].name;
@@ -1494,10 +1531,12 @@ export function resumeScriptPwsh(rec, engine) {
     notes.push(psLine([["caution", `  without ${dropped.join(", ")} (only a resume from the Revive dialog keeps ${dropped.length > 1 ? "them" : "it"})`]]));
   }
   const context = JSON.stringify({ agent: rec.agent, session: rec.session, flags: safeFlags(rec.agent, rec.flags ?? []) });
+  const greets = greetsInline(rec, greeting);
   return [
     "& {",
     ...PS_UTF8_ON,
     ...notes.map((n) => `  ${n}`),
+    ...(greets ? psGreeting(rec, argv[0], greeting) : []),
     // A folder that is gone since `check` vetted it: say so and leave this block, not the shell.
     ...(rec.cwd ? [
       `  try { Set-Location -LiteralPath ${psQuote(rec.cwd)} -ErrorAction Stop }`,
@@ -1508,7 +1547,7 @@ export function resumeScriptPwsh(rec, engine) {
     "  $__revive_t = [DateTime]::UtcNow",
     "  $global:LASTEXITCODE = 0",
     "  try {",
-    `    ${psJoin(argv)}`,
+    `    ${psJoin(argv)}${greets ? " @__revive_a" : ""}`,
     "    $__revive_ok = $? -and $LASTEXITCODE -eq 0",
     "  } catch { $__revive_ok = $false }",
     "  Remove-Item Env:REVIVE_RESUME -ErrorAction SilentlyContinue",

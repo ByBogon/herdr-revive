@@ -31,9 +31,14 @@
   or a global alias) (`greet` in `AGENTS`: Claude Code, Codex and Cursor take it as a
   positional prompt, Antigravity CLI as `--prompt-interactive`, checked against their
   `--help`). That is the only way it is given: nothing is typed into a resumed session.
-  The other agents, a message starting with `-` (it would read as a flag), an omp
-  restore (no prompt there) and PowerShell (its quoting of a native command's arguments
-  differs between versions) resume without it.
+  The other agents, a message starting with `-` (it would read as a flag) and an omp
+  restore (no prompt there) resume without it. In PowerShell the script decides as it runs
+  (`psGreeting`): only an `.exe`, `.com` or `.ps1` (npm's shim) gets the message. A `.cmd`
+  or `.bat` doesn't, since cmd reads its arguments again and an `&` in the message would
+  start a command, nor does a function or alias, which could lead to one. PowerShell 7.3
+  and later pass the arguments whole with `$PSNativeCommandArgumentPassing = 'Windows'`, set
+  in the script's own scope; before that the message's quotes and backslashes are escaped
+  for the old rules, which differ between 5.1 and 7 for a trailing backslash.
   `broadcast` types into each terminal on this computer whose foreground process is an
   agent's own chat (`typingAgentKey`: not a word in another program's arguments such as
   `vim claude`, not a status report alone, not a one-shot run such as `claude -p`, not a

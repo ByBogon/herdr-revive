@@ -684,13 +684,13 @@ async function check(args) {
   let greet = null;
   try {
     const chosen = greeting(readMessages(messagesFile()), rec, boot);
-    if (chosen && greetsInline(rec, chosen, { dialect })) greet = chosen;
+    if (chosen && greetsInline(rec, chosen)) greet = chosen;
     else if (chosen) debug("this resume can't carry the post-reboot message");
   } catch (e) { debug(`no greeting: ${e?.message ?? e}`); }
   // Mark it first: a second shell started from this one must not resume it again.
   await label(t, resumedArgs({ pid, since, boot }));
   const opts = { greeting: greet };
-  process.stdout.write((dialect === "pwsh" ? resumeScriptPwsh(rec, ENGINE) : resumeScript(rec, ENGINE, opts)) + "\n");
+  process.stdout.write((dialect === "pwsh" ? resumeScriptPwsh(rec, ENGINE, opts) : resumeScript(rec, ENGINE, opts)) + "\n");
 }
 
 // ── reboot messages ─────────────────────────────────────────────────────────

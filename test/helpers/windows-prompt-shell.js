@@ -76,6 +76,8 @@ child.execFile[promisify.custom] = async (bin, args, options = {}) => {
   return { stdout: processes(env) };
 };
 child.execFileSync = (bin, _args, options = {}) => {
+  // The ACL check of the reboot messages file: private.
+  if (options.env?.REVIVE_SNAPSHOT_PATH) return "";
   assert.equal(bin, "ps-test");
   const env = options.env ?? {};
   log({ bin, sync: true, paths: env.REVIVE_PATHS ?? null });
