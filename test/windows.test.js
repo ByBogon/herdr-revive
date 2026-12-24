@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -494,6 +494,9 @@ const GREETINGS = [
   DEFAULTS.post, "Back", "don't ‘stop’ it’s", 'say "hi there" now', 'say"hi"', "$HOME $(New-Item pwned) `n ${x}", "line one\nline two",
   "C:\\dir\\", "look in C:\\my dir\\", "two\nlines\\\\", 'path "C:\\a b\\" end', 'ends in "quotes"', "a & b | c > d % e %PATH% ^ !x!", "naïve ↻ 日本", '""', "a; b (c) # d @e ,f",
 ];
+// Quoted so that every space falls between quotes: Windows PowerShell 5.1 then
+// adds none of its own, and the program would read the message as several words.
+const SPLIT_BY_5_1 = ['"keep going"', 'a"bc def', 'say"one two\nthree"'];
 const GREETED = { agent: "claude", session: ID, cwd: null, flags: ["--model", "opus"], needs: [] };
 
 /** `claude` in a folder of its own, as `kind`: each run adds its arguments to argv.log. */
@@ -522,14 +525,14 @@ class P { static void Main(string[] a) {
 }
 
 /** Runs one resume per greeting through the profile block; what the agent got each time. */
-function greet(shell, kind, greetings, { before = "", rec = GREETED, name } = {}) {
+function greet(shell, kind, greetings, { before = "", rec = GREETED, name, first = null } = {}) {
   const dir = agentProgram(kind, name);
   const engine = fakeEngine(dir, greetings.map((greeting) => resumeScriptPwsh(rec, "x", { greeting })).join("\n"));
   const hc = fakeHc(dir, { address: "t1", labels: { "revive.session": ID } });
   const argv = join(dir, "argv.log");
   // Upper-case PATH only: Windows' own is Path, and two of them would leave one to chance.
   const path = Object.entries(process.env).find(([key]) => /^path$/i.test(key))[1];
-  const r = ps(shell, `$env:PATH = ${psQuote(`${dir};${path}`)}\nSet-Location -LiteralPath ${psQuote(dir)}\n${before}\n${pwshBlock(engine)}\n"passing:$PSNativeCommandArgumentPassing"`,
+  const r = ps(shell, `$env:PATH = ${psQuote(`${first ? `${first};` : ""}${dir};${path}`)}\nSet-Location -LiteralPath ${psQuote(dir)}\n${before}\n${pwshBlock(engine)}\n"passing:$PSNativeCommandArgumentPassing"`,
     { HC_TERMINAL_ID: "t1", REVIVE_HC: hc, REVIVE_SHELL: "", REVIVE_DEBUG: "1", ARGV_LOG: argv });
   assert.ok(existsSync(argv), r.out + r.err);
   const got = readFileSync(argv, "utf8").trimEnd().split("\n").map((line) => line.split(",").map((a) => Buffer.from(a, "base64").toString("utf8")));
@@ -552,6 +555,26 @@ for (const shell of POWERSHELLS) {
     const { got, out } = greet(shell, "cmd", ["Back", "a & echo x > pwned"]);
     assert.deepEqual(got, [RESUMED, RESUMED]);
     assert.doesNotMatch(out, NOTES);
+  });
+
+  test(`${shell}: a message this PowerShell can't pass as one argument is left out, never split`, () => {
+    for (const kind of ["exe", "ps1"]) {
+      const { got, out } = greet(shell, kind, SPLIT_BY_5_1);
+      if (shell === "powershell") {
+        assert.deepEqual(got, SPLIT_BY_5_1.map(() => RESUMED), kind);
+        assert.doesNotMatch(out, NOTES);
+      } else assert.deepEqual(got, SPLIT_BY_5_1.map((msg) => [...RESUMED, msg]), kind);
+    }
+  });
+
+  test(`${shell}: the agent asked about is the one in the session's folder, where a relative PATH entry can find another`, () => {
+    // The shell starts where `claude` is an .exe; in the session's folder .\\bin has a .cmd.
+    const project = temp("greet-project");
+    cpSync(agentProgram("cmd"), join(project, "bin"), { recursive: true });
+    const { got, out } = greet(shell, "exe", ["Back & echo x > pwned"], { rec: { ...GREETED, cwd: project }, first: ".\\bin" });
+    assert.deepEqual(got, [RESUMED]);
+    assert.doesNotMatch(out, NOTES);
+    assert.ok(!existsSync(join(project, "pwned")));
   });
 
   test(`${shell}: a function around the agent resumes without the message`, () => {
@@ -597,7 +620,7 @@ test("check gives PowerShell the post-reboot message after a reboot, when turned
       },
     });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, new RegExp(`& claude --resume ${ID}`), r.stderr);
+    assert.match(r.stdout, new RegExp(`& (claude|\\$__revive_p) --resume ${ID}`), r.stderr);
     return r.stdout;
   };
   assert.match(check(true, at + 1000), /'It''s back\.'/);

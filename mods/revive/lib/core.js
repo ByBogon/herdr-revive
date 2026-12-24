@@ -1465,33 +1465,41 @@ const PS_UTF8_OFF = "try { [Console]::OutputEncoding = $__revive_oe } catch {}";
  * the program's command line as it is, in quotes when it has a space, so its
  * own `"` need a backslash, and backslashes before one are doubled. Windows
  * PowerShell 5.1 (`desktop`) also leaves the last backslashes to escape the
- * closing quote it adds; 6 and later double those themselves.
+ * closing quote it adds; 6 and later double those themselves. And 5.1 counts
+ * the escaped `"` too, adding its quotes only for a space after an even number
+ * of them: `"keep going"` gets none and would arrive as two words. There is no
+ * way to pass such a text whole, so it is null.
  */
 function psOldArgument(text, { desktop = false } = {}) {
   const escaped = text.replace(/(\\*)"/g, '$1$1\\"');
-  return desktop && /\s/.test(text) ? escaped.replace(/\\+$/, "$&$&") : escaped;
+  if (!desktop || !/\s/.test(escaped)) return escaped;
+  const quoted = escaped.split('"').some((part, i) => i % 2 === 0 && /\s/.test(part));
+  return quoted ? escaped.replace(/\\+$/, "$&$&") : null;
 }
 
 /**
  * The lines that put the post-reboot message in `$__revive_a`, for the agent's
  * command line, and say so; it stays empty when the agent can't be given it.
  * Decided as the script runs, since it depends on what the agent's name means
- * there. A .cmd or .bat is out: cmd reads its arguments again, so an `&` in
+ * there, and in the session's folder: a relative PATH entry finds another
+ * program in another folder. `$__revive_p` is what to run: the very program
+ * asked about when it gets the message, else the name. A .cmd or .bat is out: cmd reads its arguments again, so an `&` in
  * the message would start a command. So is a function or an alias, which could
  * hand it to one. From 7.3 on the arguments are passed whole, whatever the
  * person set, in this script's own scope; before that they are escaped here.
  */
 function psGreeting(rec, program, greeting) {
-  const words = (msg) => `@(${AGENTS[rec.agent].greet(msg).map(psString).join(", ")})`;
+  const words = (msg) => (msg === null ? "@()" : `@(${AGENTS[rec.agent].greet(msg).map(psString).join(", ")})`);
   return [
     "  $__revive_a = @()",
+    `  $__revive_p = ${psString(program)}`,
     `  $__revive_c = Get-Command ${psQuote(program)} -ErrorAction Ignore | Select-Object -First 1`,
     "  if ($__revive_c.CommandType -eq 'ExternalScript' -or ($__revive_c.CommandType -eq 'Application' -and $__revive_c.Name -match '\\.(exe|com)$')) {",
     "    $__revive_v = $PSVersionTable.PSVersion",
     `    if ($__revive_v.Major -lt 6) { $__revive_a = ${words(psOldArgument(greeting, { desktop: true }))} }`,
     `    elseif ($__revive_v.Major -eq 6 -or ($__revive_v.Major -eq 7 -and $__revive_v.Minor -lt 3)) { $__revive_a = ${words(psOldArgument(greeting))} }`,
     `    else { $PSNativeCommandArgumentPassing = 'Windows'; $__revive_a = ${words(greeting)} }`,
-    `    ${psLine([["dim", GREETING_NOTE]])}`,
+    `    if ($__revive_a.Count) { $__revive_p = $__revive_c; ${psLine([["dim", GREETING_NOTE]])} }`,
     "  }",
   ];
 }
@@ -1536,18 +1544,18 @@ export function resumeScriptPwsh(rec, engine, { greeting = null } = {}) {
     "& {",
     ...PS_UTF8_ON,
     ...notes.map((n) => `  ${n}`),
-    ...(greets ? psGreeting(rec, argv[0], greeting) : []),
     // A folder that is gone since `check` vetted it: say so and leave this block, not the shell.
     ...(rec.cwd ? [
       `  try { Set-Location -LiteralPath ${psQuote(rec.cwd)} -ErrorAction Stop }`,
       `  catch { ${psLine([["warn", "↻ Revive"], [null, `  not resuming ${name} session ${shortId(rec.session)}: its folder is gone.`]])}; ${PS_UTF8_OFF}; return }`,
     ] : []),
+    ...(greets ? psGreeting(rec, argv[0], greeting) : []),
     `  ${PS_UTF8_OFF}`,
     `  $env:REVIVE_RESUME = ${psString(context)}`,
     "  $__revive_t = [DateTime]::UtcNow",
     "  $global:LASTEXITCODE = 0",
     "  try {",
-    `    ${psJoin(argv)}${greets ? " @__revive_a" : ""}`,
+    `    ${greets ? `& $__revive_p ${argv.slice(1).map(psQuote).join(" ")} @__revive_a` : psJoin(argv)}`,
     "    $__revive_ok = $? -and $LASTEXITCODE -eq 0",
     "  } catch { $__revive_ok = $false }",
     "  Remove-Item Env:REVIVE_RESUME -ErrorAction SilentlyContinue",

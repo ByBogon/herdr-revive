@@ -35,10 +35,13 @@
   restore (no prompt there) resume without it. In PowerShell the script decides as it runs
   (`psGreeting`): only an `.exe`, `.com` or `.ps1` (npm's shim) gets the message. A `.cmd`
   or `.bat` doesn't, since cmd reads its arguments again and an `&` in the message would
-  start a command, nor does a function or alias, which could lead to one. PowerShell 7.3
+  start a command, nor does a function or alias, which could lead to one. It asks in the
+  session's folder, where a relative `PATH` entry can find another program, and runs the
+  one it asked about. PowerShell 7.3
   and later pass the arguments whole with `$PSNativeCommandArgumentPassing = 'Windows'`, set
   in the script's own scope; before that the message's quotes and backslashes are escaped
-  for the old rules, which differ between 5.1 and 7 for a trailing backslash.
+  for the old rules. 5.1 differs from 7 for a trailing backslash, and splits a message
+  whose every space is between quotes (`"keep going"`), so there that one is left out.
   `broadcast` types into each terminal on this computer whose foreground process is an
   agent's own chat (`typingAgentKey`: not a word in another program's arguments such as
   `vim claude`, not a status report alone, not a one-shot run such as `claude -p`, not a

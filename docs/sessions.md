@@ -169,7 +169,8 @@ post-reboot message is on) holds two messages, each with a default you can edit 
    the first prompt.
    The other agents, an omp **Continue** and a message starting with `-` resume without
    it. So does an agent PowerShell starts through a `.cmd` or `.bat` file, where part of
-   the message could run as a command, or through a function or alias of yours. Telling a reboot from a core restart is an estimate from the
+   the message could run as a command, or through a function or alias of yours. Windows
+   PowerShell 5.1 also leaves out a message entirely in double quotes. Telling a reboot from a core restart is an estimate from the
    machine's uptime, so a large clock correction can read as a reboot.
 
 What you change is kept in `$XDG_STATE_HOME/herdr-revive/messages.json` (by default
