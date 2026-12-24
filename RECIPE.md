@@ -368,10 +368,12 @@ Not checked yet: a real reboot with a Muse session open.
 
 - A hook acts only for the agent in its terminal's foreground: walking up from the hook's
   process must reach the foreground pid, and the agent processes on the way (`claude`, or
-  `codex` as the first or second word) must be next to each other. An agent and its
-  wrapper are one agent (npm's `node …/bin/codex` running the native `codex`, a launcher
-  with another name). Agent, shell, agent is a tool call: a `claude -p` an agent runs
-  inherits `HC_TERMINAL_ID`, but its hooks record nothing.
+  `codex` as the first or second word) must be next to each other and be the same agent.
+  An agent and its wrapper are one agent (npm's `node …/bin/codex` running the native
+  `codex`, a launcher with another name). Agent, shell, agent is a tool call, and so is an
+  agent right under a different one (omp starts a tool's program itself, with no shell
+  between): a `claude -p` an agent runs inherits `HC_TERMINAL_ID`, but its hooks record
+  nothing.
 - A one-shot run in the foreground (`claude -p`/`--print`, `codex exec`/`e`, `pi -p`,
   `pi --mode json|rpc`, `pi --no-session`, `omp -p`/`--print`, `omp --mode json|rpc|rpc-ui`,
   `omp --no-session`, `omp --export…`, `droid exec`, `cursor-agent -p`/`--print`,
