@@ -1490,8 +1490,11 @@ const fitsWindows = (argv, msg) => argv.join(" ").length + msg.replace(/["\\]/g,
  * command line, and say so; it stays empty when the agent can't be given it.
  * Decided as the script runs, since it depends on what the agent's name means
  * there, and in the session's folder: a relative PATH entry finds another
- * program in another folder. `$__revive_p` is what to run: the very program
- * asked about when it gets the message, else the name. A .cmd or .bat is out: cmd reads its arguments again, so an `&` in
+ * program in another folder. From 7.2 to 7.6 PowerShell keeps such an entry
+ * where a lookup first found it (PowerShell/PowerShell#27809), until PATH
+ * changes: it is changed for the lookup, by an empty entry, and put back.
+ * `$__revive_p` is what to run: the very program asked about, with the message
+ * or without, or the name when there is none. A .cmd or .bat is out: cmd reads its arguments again, so an `&` in
  * the message would start a command. So is a function or an alias, which could
  * hand it to one, or a .ps1, unless it reads as one that starts an .exe, as
  * npm's do. From 7.3 on the arguments are passed whole, whatever the person
@@ -1503,14 +1506,18 @@ function psGreeting(rec, program, greeting) {
   return [
     "  $__revive_a = @()",
     `  $__revive_p = ${psString(program)}`,
+    "  $__revive_path = $env:PATH",
+    "  $env:PATH = \"$__revive_path;\"",
     `  $__revive_c = Get-Command ${psQuote(program)} -ErrorAction Ignore | Select-Object -First 1`,
+    "  $env:PATH = $__revive_path",
+    "  if ($__revive_c) { $__revive_p = $__revive_c }",
     "  if ($__revive_c -and (($__revive_c.CommandType -eq 'Application' -and $__revive_c.Name -match '\\.(exe|com)$') -or",
     "      ($__revive_c.CommandType -eq 'ExternalScript' -and $__revive_c.ScriptContents -match '(\\.|\\$)exe\\b' -and $__revive_c.ScriptContents -notmatch '\\b(cmd|bat)\\b'))) {",
     "    $__revive_v = $PSVersionTable.PSVersion",
     `    if ($__revive_v.Major -lt 6) { $__revive_a = ${words(psOldArgument(greeting, { desktop: true }))} }`,
     `    elseif ($__revive_v.Major -eq 6 -or ($__revive_v.Major -eq 7 -and $__revive_v.Minor -lt 3)) { $PSNativeCommandArgumentPassing = 'Legacy'; $__revive_a = ${words(psOldArgument(greeting))} }`,
     `    else { $PSNativeCommandArgumentPassing = 'Windows'; $__revive_a = ${words(greeting)} }`,
-    `    if ($__revive_a.Count) { $__revive_p = $__revive_c; ${psLine([["dim", GREETING_NOTE]])} }`,
+    `    if ($__revive_a.Count) { ${psLine([["dim", GREETING_NOTE]])} }`,
     "  }",
   ];
 }

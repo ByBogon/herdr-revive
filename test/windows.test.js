@@ -518,7 +518,7 @@ if (Test-Path "$basedir/node$exe") {
 exit $ret
 `;
 
-/** `claude` in a folder of its own, as `kind`: each run adds its arguments to argv.log. */
+/** `claude` in a folder of its own, as `kind`: each run adds its own path and its arguments to argv.log. */
 let exe;
 function agentProgram(kind, name = "claude") {
   const dir = temp(`greet-${kind}`);
@@ -529,22 +529,26 @@ function agentProgram(kind, name = "claude") {
       const built = ps("powershell", `Add-Type -OutputType ConsoleApplication -OutputAssembly ${psQuote(exe)} -TypeDefinition @'
 using System; using System.IO; using System.Linq; using System.Text;
 class P { static void Main(string[] a) {
-  File.AppendAllText(Environment.GetEnvironmentVariable("ARGV_LOG"), string.Join(",", a.Select(x => Convert.ToBase64String(Encoding.UTF8.GetBytes(x)))) + "\\n");
+  File.AppendAllText(Environment.GetEnvironmentVariable("ARGV_LOG"), string.Join(",", new[] { typeof(P).Assembly.Location }.Concat(a).Select(x => Convert.ToBase64String(Encoding.UTF8.GetBytes(x)))) + "\\n");
 } }
 '@`);
       assert.ok(existsSync(exe), built.out + built.err);
     }
     copyFileSync(exe, join(dir, `${name}.exe`));
   } else {
-    writeFileSync(join(dir, "echo.cjs"), `require("fs").appendFileSync(process.env.ARGV_LOG, process.argv.slice(2).map((a) => Buffer.from(a).toString("base64")).join(",") + "\\n");\n`);
-    if (kind === "ps1") writeFileSync(join(dir, `${name}.ps1`), npmShim("echo.cjs"));
-    else writeFileSync(join(dir, `${name}.cmd`), '@ECHO off\r\nnode "%~dp0\\echo.cjs" %*\r\n');
+    writeFileSync(join(dir, "echo.cjs"), `require("fs").appendFileSync(process.env.ARGV_LOG, [process.env.AGENT_SELF, ...process.argv.slice(2)].map((a) => Buffer.from(a).toString("base64")).join(",") + "\\n");\n`);
+    if (kind === "ps1") writeFileSync(join(dir, `${name}.ps1`), npmShim("echo.cjs").replace("\n", "\n$env:AGENT_SELF=$PSCommandPath\n"));
+    else writeFileSync(join(dir, `${name}.cmd`), '@ECHO off\r\nset AGENT_SELF=%~f0\r\nnode "%~dp0\\echo.cjs" %*\r\n');
   }
   return dir;
 }
 
-/** Runs one resume per greeting through the profile block; what the agent got each time. */
-function greet(shell, kind, greetings, { before = "", rec = GREETED, name, first = null, prepare = () => {}, version = null } = {}) {
+/**
+ * Runs one resume per greeting through the profile block; what the agent got
+ * each time. `target`: gives the program that must have run, when not the one made
+ * here, from its folder.
+ */
+function greet(shell, kind, greetings, { before = "", rec = GREETED, name, first = null, prepare = () => {}, version = null, target = null, after = "" } = {}) {
   const dir = agentProgram(kind, name);
   prepare(dir);
   const script = greetings.map((greeting) => resumeScriptPwsh(rec, "x", { greeting })).join("\n");
@@ -554,10 +558,13 @@ function greet(shell, kind, greetings, { before = "", rec = GREETED, name, first
   const argv = join(dir, "argv.log");
   // Upper-case PATH only: Windows' own is Path, and two of them would leave one to chance.
   const path = Object.entries(process.env).find(([key]) => /^path$/i.test(key))[1];
-  const r = ps(shell, `$env:PATH = ${psQuote(`${first ? `${first};` : ""}${dir};${path}`)}\nSet-Location -LiteralPath ${psQuote(dir)}\n${before}\n${pwshBlock(engine)}\n"passing:$PSNativeCommandArgumentPassing"`,
+  const r = ps(shell, `$env:PATH = ${psQuote(`${first ? `${first};` : ""}${dir};${path}`)}\nSet-Location -LiteralPath ${psQuote(dir)}\n${before}\n${pwshBlock(engine)}\n"passing:$PSNativeCommandArgumentPassing"\n${after}`,
     { HC_TERMINAL_ID: "t1", REVIVE_HC: hc, REVIVE_SHELL: "", REVIVE_DEBUG: "1", ARGV_LOG: argv });
   assert.ok(existsSync(argv), r.out + r.err);
-  const got = readFileSync(argv, "utf8").trimEnd().split("\n").map((line) => line.split(",").map((a) => Buffer.from(a, "base64").toString("utf8")));
+  const runs = readFileSync(argv, "utf8").trimEnd().split("\n").map((line) => line.split(",").map((a) => Buffer.from(a, "base64").toString("utf8")));
+  const ran = [...new Set(runs.map(([self]) => realpathSync.native(self)))];
+  assert.deepEqual(ran, [target?.(dir) ?? join(dir, `${name ?? "claude"}.${kind}`)], `the program that ran, with ${JSON.stringify(runs.map((run) => run.slice(1)))}`);
+  const got = runs.map((run) => run.slice(1));
   assert.ok(!existsSync(join(dir, "pwned")), "nothing in a message ran");
   return { got, out: r.out };
 }
@@ -585,7 +592,7 @@ for (const shell of POWERSHELLS) {
       writeFileSync(join(dir, "claude.ps1"), '& "$PSScriptRoot\\real.cmd" @args\n');
     };
     // cmd runs what follows the second one's &.
-    const { got, out } = greet(shell, "cmd", ["on %OS%", '"a b"&echo>pwned'], { prepare });
+    const { got, out } = greet(shell, "cmd", ["on %OS%", '"a b"&echo>pwned'], { prepare, target: (dir) => join(dir, "real.cmd") });
     assert.deepEqual(got, [RESUMED, RESUMED]);
     assert.doesNotMatch(out, NOTES);
   });
@@ -616,7 +623,8 @@ for (const shell of POWERSHELLS) {
     // The shell starts where `claude` is an .exe; in the session's folder .\\bin has a .cmd.
     const project = temp("greet-project");
     cpSync(agentProgram("cmd"), join(project, "bin"), { recursive: true });
-    const { got, out } = greet(shell, "exe", ["Back & echo x > pwned"], { rec: { ...GREETED, cwd: project }, first: ".\\bin" });
+    // From PowerShell 7.2 to 7.6, a relative entry stays where a lookup first found it, as the block's for node does.
+    const { got, out } = greet(shell, "exe", ["Back & echo x > pwned"], { rec: { ...GREETED, cwd: project }, first: ".\\bin", target: () => join(project, "bin", "claude.cmd") });
     assert.deepEqual(got, [RESUMED]);
     assert.doesNotMatch(out, NOTES);
     assert.ok(!existsSync(join(project, "pwned")));
@@ -626,6 +634,13 @@ for (const shell of POWERSHELLS) {
     const { got, out } = greet(shell, "exe", ["Back"], { before: "function claude { claude.exe @args }" });
     assert.deepEqual(got, [RESUMED]);
     assert.doesNotMatch(out, NOTES);
+  });
+
+  test(`${shell}: an alias for the agent resumes without the message, and PATH is as it was`, () => {
+    const { got, out } = greet(shell, "exe", ["Back"], { before: "Set-Alias claude claude.exe -Scope Global; $global:was = $env:PATH", after: "\"same:$($was -ceq $env:PATH)\"" });
+    assert.deepEqual(got, [RESUMED]);
+    assert.doesNotMatch(out, NOTES);
+    assert.match(out, /same:True/);
   });
 
   test(`${shell}: Antigravity CLI gets the message as --prompt-interactive`, () => {
