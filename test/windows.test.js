@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -499,6 +499,25 @@ const GREETINGS = [
 const SPLIT_BY_5_1 = ['"keep going"', 'a"bc def', 'say"one two\nthree"'];
 const GREETED = { agent: "claude", session: ID, cwd: null, flags: ["--model", "opus"], needs: [] };
 
+// What npm (and pnpm and yarn) put on PATH for PowerShell.
+const npmShim = (target) => `#!/usr/bin/env pwsh
+$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent
+
+$exe=""
+if ($PSVersionTable.PSVersion -lt "6.0" -or $IsWindows) {
+  $exe=".exe"
+}
+$ret=0
+if (Test-Path "$basedir/node$exe") {
+  & "$basedir/node$exe"  "$basedir/${target}" $args
+  $ret=$LASTEXITCODE
+} else {
+  & "node$exe"  "$basedir/${target}" $args
+  $ret=$LASTEXITCODE
+}
+exit $ret
+`;
+
 /** `claude` in a folder of its own, as `kind`: each run adds its arguments to argv.log. */
 let exe;
 function agentProgram(kind, name = "claude") {
@@ -518,16 +537,19 @@ class P { static void Main(string[] a) {
     copyFileSync(exe, join(dir, `${name}.exe`));
   } else {
     writeFileSync(join(dir, "echo.cjs"), `require("fs").appendFileSync(process.env.ARGV_LOG, process.argv.slice(2).map((a) => Buffer.from(a).toString("base64")).join(",") + "\\n");\n`);
-    if (kind === "ps1") writeFileSync(join(dir, `${name}.ps1`), '& node "$PSScriptRoot/echo.cjs" $args\nexit $LASTEXITCODE\n');
+    if (kind === "ps1") writeFileSync(join(dir, `${name}.ps1`), npmShim("echo.cjs"));
     else writeFileSync(join(dir, `${name}.cmd`), '@ECHO off\r\nnode "%~dp0\\echo.cjs" %*\r\n');
   }
   return dir;
 }
 
 /** Runs one resume per greeting through the profile block; what the agent got each time. */
-function greet(shell, kind, greetings, { before = "", rec = GREETED, name, first = null } = {}) {
+function greet(shell, kind, greetings, { before = "", rec = GREETED, name, first = null, prepare = () => {}, version = null } = {}) {
   const dir = agentProgram(kind, name);
-  const engine = fakeEngine(dir, greetings.map((greeting) => resumeScriptPwsh(rec, "x", { greeting })).join("\n"));
+  prepare(dir);
+  const script = greetings.map((greeting) => resumeScriptPwsh(rec, "x", { greeting })).join("\n");
+  // $PSVersionTable can't be changed: another version goes in where the script asks for it.
+  const engine = fakeEngine(dir, version ? script.replaceAll("$PSVersionTable.PSVersion", `([version]'${version}')`) : script);
   const hc = fakeHc(dir, { address: "t1", labels: { "revive.session": ID } });
   const argv = join(dir, "argv.log");
   // Upper-case PATH only: Windows' own is Path, and two of them would leave one to chance.
@@ -555,6 +577,29 @@ for (const shell of POWERSHELLS) {
     const { got, out } = greet(shell, "cmd", ["Back", "a & echo x > pwned"]);
     assert.deepEqual(got, [RESUMED, RESUMED]);
     assert.doesNotMatch(out, NOTES);
+  });
+
+  test(`${shell}: a .ps1 that leads to a .cmd resumes without the message`, () => {
+    const prepare = (dir) => {
+      renameSync(join(dir, "claude.cmd"), join(dir, "real.cmd"));
+      writeFileSync(join(dir, "claude.ps1"), '& "$PSScriptRoot\\real.cmd" @args\n');
+    };
+    // cmd runs what follows the second one's &.
+    const { got, out } = greet(shell, "cmd", ["on %OS%", '"a b"&echo>pwned'], { prepare });
+    assert.deepEqual(got, [RESUMED, RESUMED]);
+    assert.doesNotMatch(out, NOTES);
+  });
+
+  test(`${shell}: a message too long for a Windows command line is left out, and the session still resumes`, () => {
+    const { got } = greet(shell, "exe", ["word ".repeat(7000), '"" '.repeat(9000), "word ".repeat(5000)]);
+    assert.deepEqual(got.map((argv) => argv.length), [4, 4, 5]);
+  });
+
+  test(`${shell}: under strict mode, an agent that isn't there is reported as failed`, () => {
+    const dir = temp("strict");
+    const engine = fakeEngine(dir);
+    const r = ps(shell, `Set-StrictMode -Version Latest\nfunction Get-Command { }\nfunction claude { throw 'not found' }\ntry {\n${resumeScriptPwsh(GREETED, engine, { greeting: "Back" })}\n} catch { "block: $_" }`);
+    assert.ok(existsSync(join(dir, "engine.log")), r.out + r.err);
   });
 
   test(`${shell}: a message this PowerShell can't pass as one argument is left out, never split`, () => {
@@ -596,8 +641,8 @@ test("pwsh: the person's own argument passing doesn't change the message, and is
 });
 
 test("pwsh before 7.3, which has only the old argument passing, gets the message whole", { skip: !POWERSHELLS.includes("pwsh") && "no pwsh" }, () => {
-  // The old rules, as 7.3 and later still have them, under an older version's number.
-  const { got } = greet("pwsh", "exe", GREETINGS, { before: "$PSNativeCommandArgumentPassing = 'Legacy'; $PSVersionTable = @{ PSVersion = [version]'7.2.0' }" });
+  // 7.3 and later still have the old rules, as 7.2 does with this experimental feature on: the script asks for them.
+  const { got } = greet("pwsh", "exe", GREETINGS, { version: "7.2.0", before: "$PSNativeCommandArgumentPassing = 'Windows'" });
   assert.deepEqual(got, GREETINGS.map((msg) => [...RESUMED, msg]));
 });
 
@@ -610,13 +655,13 @@ test("check gives PowerShell the post-reboot message after a reboot, when turned
   writeFileSync(join(project, `${ID}.jsonl`), JSON.stringify({ cwd: work }) + "\n");
   const file = join(root, "messages.json");
   const at = 1_700_000_000_000;
-  const check = (postOn, boot) => {
+  const check = (postOn, boot, extra = {}) => {
     writeFileSync(file, JSON.stringify({ post: "It's back.", postOn }));
     const r = spawnSync(process.execPath, ["--import", STORE_SHELL, ENGINE, "check", "--shell", "800", "--dialect", "pwsh"], {
       encoding: "utf8", env: {
         ...process.env, TEST_HOME: home, TEST_WORK: work, CALL_LOG: join(root, "calls.jsonl"), HC_TERMINAL_ID: "t1", REVIVE_SHELL: "",
         CLAUDE_CONFIG_DIR: "", REVIVE_MESSAGES: file, REVIVE_BOOT_MS: String(boot),
-        TERMINAL_LABELS: JSON.stringify({ "revive.agent": "claude", "revive.session": ID, "revive.cwd": work, "revive.shell": "1", "revive.at": String(at) }),
+        TERMINAL_LABELS: JSON.stringify({ "revive.agent": "claude", "revive.session": ID, "revive.cwd": work, "revive.shell": "1", "revive.at": String(at) }), ...extra,
       },
     });
     assert.equal(r.status, 0, r.stderr);
@@ -624,6 +669,7 @@ test("check gives PowerShell the post-reboot message after a reboot, when turned
     return r.stdout;
   };
   assert.match(check(true, at + 1000), /'It''s back\.'/);
+  assert.match(check(true, at + 1000, { SLOW_ACL: "1" }), /'It''s back\.'/, "asked again when the first check times out");
   assert.doesNotMatch(check(false, at + 1000), /back/, "off");
   assert.doesNotMatch(check(true, at - 1000), /back/, "a core restart, not a reboot");
 });

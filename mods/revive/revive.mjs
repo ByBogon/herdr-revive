@@ -683,7 +683,7 @@ async function check(args) {
   const boot = bootTime();
   let greet = null;
   try {
-    const chosen = greeting(readMessages(messagesFile()), rec, boot);
+    const chosen = greeting(readMessages(messagesFile(), { patient: true }), rec, boot);
     if (chosen && greetsInline(rec, chosen)) greet = chosen;
     else if (chosen) debug("this resume can't carry the post-reboot message");
   } catch (e) { debug(`no greeting: ${e?.message ?? e}`); }

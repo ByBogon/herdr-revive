@@ -117,20 +117,24 @@ while ($p) {
 // Always Windows PowerShell 5.1, which every Windows has.
 const windowsPowerShell = () => join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 
-function privateWindowsPath(path, target = true) {
+// `patient`: once more, with longer, when it times out: at boot every shell asks at once.
+function privateWindowsPath(path, target = true, { patient = false } = {}) {
   if (!snapshotFolder(path, true)) return false;
   const exe = windowsPowerShell();
-  try {
-    execFileSync(exe,
-      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(WIN_PRIVATE, "utf16le").toString("base64")], {
-        env: powerShellEnv(exe, { REVIVE_SNAPSHOT_PATH: path, REVIVE_SNAPSHOT_TARGET: target ? "1" : "0" }),
-        stdio: ["ignore", "ignore", process.env.REVIVE_DEBUG ? "inherit" : "ignore"], windowsHide: true, timeout: 15_000,
-      });
-    return true;
-  } catch { return false; }
+  for (const timeout of patient ? [15_000, 90_000] : [15_000]) {
+    try {
+      execFileSync(exe,
+        ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(WIN_PRIVATE, "utf16le").toString("base64")], {
+          env: powerShellEnv(exe, { REVIVE_SNAPSHOT_PATH: path, REVIVE_SNAPSHOT_TARGET: target ? "1" : "0" }),
+          stdio: ["ignore", "ignore", process.env.REVIVE_DEBUG ? "inherit" : "ignore"], windowsHide: true, timeout,
+        });
+      return true;
+    } catch (err) { if (err.code !== "ETIMEDOUT") return false; }
+  }
+  return false;
 }
 
-export const privateMode = (path, st) => win ? privateWindowsPath(path) : st.uid === process.getuid() && !(st.mode & 0o077);
+export const privateMode = (path, st, opts) => win ? privateWindowsPath(path, true, opts) : st.uid === process.getuid() && !(st.mode & 0o077);
 function privateFile(path, max = limit) {
   const st = lstatSync(path);
   if (!st.isFile() || st.size > max || !privateMode(path, st)) throw new Error("Unsafe snapshot file.");

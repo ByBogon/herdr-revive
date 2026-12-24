@@ -1478,6 +1478,14 @@ function psOldArgument(text, { desktop = false } = {}) {
 }
 
 /**
+ * Whether the message fits on a Windows command line with the rest: 32,767
+ * characters, less some for the program's path and a shim's. Every quote and
+ * backslash is counted twice, the most escaping adds. An agent given more
+ * doesn't start at all.
+ */
+const fitsWindows = (argv, msg) => argv.join(" ").length + msg.replace(/["\\]/g, "$&$&").length < 30_000;
+
+/**
  * The lines that put the post-reboot message in `$__revive_a`, for the agent's
  * command line, and say so; it stays empty when the agent can't be given it.
  * Decided as the script runs, since it depends on what the agent's name means
@@ -1485,8 +1493,10 @@ function psOldArgument(text, { desktop = false } = {}) {
  * program in another folder. `$__revive_p` is what to run: the very program
  * asked about when it gets the message, else the name. A .cmd or .bat is out: cmd reads its arguments again, so an `&` in
  * the message would start a command. So is a function or an alias, which could
- * hand it to one. From 7.3 on the arguments are passed whole, whatever the
- * person set, in this script's own scope; before that they are escaped here.
+ * hand it to one, or a .ps1, unless it reads as one that starts an .exe, as
+ * npm's do. From 7.3 on the arguments are passed whole, whatever the person
+ * set, in this script's own scope; before that they are escaped here, for the
+ * old rules, which 7.2 may have been told not to use.
  */
 function psGreeting(rec, program, greeting) {
   const words = (msg) => (msg === null ? "@()" : `@(${AGENTS[rec.agent].greet(msg).map(psString).join(", ")})`);
@@ -1494,10 +1504,11 @@ function psGreeting(rec, program, greeting) {
     "  $__revive_a = @()",
     `  $__revive_p = ${psString(program)}`,
     `  $__revive_c = Get-Command ${psQuote(program)} -ErrorAction Ignore | Select-Object -First 1`,
-    "  if ($__revive_c.CommandType -eq 'ExternalScript' -or ($__revive_c.CommandType -eq 'Application' -and $__revive_c.Name -match '\\.(exe|com)$')) {",
+    "  if ($__revive_c -and (($__revive_c.CommandType -eq 'Application' -and $__revive_c.Name -match '\\.(exe|com)$') -or",
+    "      ($__revive_c.CommandType -eq 'ExternalScript' -and $__revive_c.ScriptContents -match '(\\.|\\$)exe\\b' -and $__revive_c.ScriptContents -notmatch '\\b(cmd|bat)\\b'))) {",
     "    $__revive_v = $PSVersionTable.PSVersion",
     `    if ($__revive_v.Major -lt 6) { $__revive_a = ${words(psOldArgument(greeting, { desktop: true }))} }`,
-    `    elseif ($__revive_v.Major -eq 6 -or ($__revive_v.Major -eq 7 -and $__revive_v.Minor -lt 3)) { $__revive_a = ${words(psOldArgument(greeting))} }`,
+    `    elseif ($__revive_v.Major -eq 6 -or ($__revive_v.Major -eq 7 -and $__revive_v.Minor -lt 3)) { $PSNativeCommandArgumentPassing = 'Legacy'; $__revive_a = ${words(psOldArgument(greeting))} }`,
     `    else { $PSNativeCommandArgumentPassing = 'Windows'; $__revive_a = ${words(greeting)} }`,
     `    if ($__revive_a.Count) { $__revive_p = $__revive_c; ${psLine([["dim", GREETING_NOTE]])} }`,
     "  }",
@@ -1539,7 +1550,7 @@ export function resumeScriptPwsh(rec, engine, { greeting = null } = {}) {
     notes.push(psLine([["caution", `  without ${dropped.join(", ")} (only a resume from the Revive dialog keeps ${dropped.length > 1 ? "them" : "it"})`]]));
   }
   const context = JSON.stringify({ agent: rec.agent, session: rec.session, flags: safeFlags(rec.agent, rec.flags ?? []) });
-  const greets = greetsInline(rec, greeting);
+  const greets = greetsInline(rec, greeting) && fitsWindows(argv, greeting);
   return [
     "& {",
     ...PS_UTF8_ON,

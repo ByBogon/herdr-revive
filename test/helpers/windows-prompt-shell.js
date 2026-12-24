@@ -77,7 +77,11 @@ child.execFile[promisify.custom] = async (bin, args, options = {}) => {
 };
 child.execFileSync = (bin, _args, options = {}) => {
   // The ACL check of the reboot messages file: private.
-  if (options.env?.REVIVE_SNAPSHOT_PATH) return "";
+  // SLOW_ACL: too slow for the usual limit, as when every shell asks at once at boot.
+  if (options.env?.REVIVE_SNAPSHOT_PATH) {
+    if (process.env.SLOW_ACL === "1" && options.timeout <= 15_000) throw Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" });
+    return "";
+  }
   assert.equal(bin, "ps-test");
   const env = options.env ?? {};
   log({ bin, sync: true, paths: env.REVIVE_PATHS ?? null });

@@ -33,7 +33,8 @@
   `--help`). That is the only way it is given: nothing is typed into a resumed session.
   The other agents, a message starting with `-` (it would read as a flag) and an omp
   restore (no prompt there) resume without it. In PowerShell the script decides as it runs
-  (`psGreeting`): only an `.exe`, `.com` or `.ps1` (npm's shim) gets the message. A `.cmd`
+  (`psGreeting`): only an `.exe`, a `.com` or a `.ps1` that reads as starting an `.exe` (npm's
+  shim: it names one, and no `.cmd` or `.bat`) gets the message. A `.cmd`
   or `.bat` doesn't, since cmd reads its arguments again and an `&` in the message would
   start a command, nor does a function or alias, which could lead to one. It asks in the
   session's folder, where a relative `PATH` entry can find another program, and runs the
@@ -41,7 +42,8 @@
   and later pass the arguments whole with `$PSNativeCommandArgumentPassing = 'Windows'`, set
   in the script's own scope; before that the message's quotes and backslashes are escaped
   for the old rules. 5.1 differs from 7 for a trailing backslash, and splits a message
-  whose every space is between quotes (`"keep going"`), so there that one is left out.
+  whose every space is between quotes (`"keep going"`), so there that one is left out. So is one that wouldn't fit on a Windows command line
+  (32,767 characters), in every version: the agent would not start at all.
   `broadcast` types into each terminal on this computer whose foreground process is an
   agent's own chat (`typingAgentKey`: not a word in another program's arguments such as
   `vim claude`, not a status report alone, not a one-shot run such as `claude -p`, not a
