@@ -22,7 +22,7 @@ const ID = "0c8b28eb-1111-4222-8333-444455556666";
  * The foreground is the fake agent (FAKE_FG), or state.json's `fg` once a test
  * puts another process there.
  */
-function setup({ labels = {}, app = null, argv = ["claude", "--model", "opus", "fix it"], bin = "claude", hookArgs = "" } = {}) {
+function setup({ labels = {}, app = null, argv = ["claude", "--model", "opus", "fix it"], bin = "claude", tool = bin, hookArgs = "" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "revive-hook-"));
   writeFileSync(join(dir, "state.json"), JSON.stringify({ labels, app, argv }));
   const hc = join(dir, "hc");
@@ -52,21 +52,27 @@ if (cmd === "ls") {
 `);
   chmodSync(hc, 0o755);
   // The agent in the foreground: it records its own pid as FAKE_FG, then runs
-  // either the hook or, through a shell the way an agent's tool call does,
-  // another agent (a \`claude -p\` used as a tool).
-  const agent = (name) => {
-    const path = join(dir, name, bin);
+  // either the hook or another agent, `tool` (a \`claude -p\` used as a tool):
+  // through a shell, the way an agent's tool call does (`nested`), or with
+  // none between, the way omp does (`direct`). omp renames its process, so ps
+  // shows that name first and no shell: a link to sh by that name does the same.
+  const agent = (name, file) => {
+    const path = join(dir, name, file);
     mkdirSync(join(dir, name));
-    writeFileSync(path, `#!/bin/sh\n[ -z "$FAKE_FG" ] && export FAKE_FG=$$\nif [ -n "$NESTED" ]; then NESTED= sh -c "\\"$NESTED\\"; true"; else node ${JSON.stringify(ENGINE)} hook ${hookArgs}; fi\n`);
+    writeFileSync(path, `#!/bin/sh\n[ -z "$FAKE_FG" ] && export FAKE_FG=$$\nif [ -n "$NESTED" ]; then NESTED= sh -c "\\"$NESTED\\"; true"; elif [ -n "$DIRECT" ]; then DIRECT= "$DIRECT"; else node ${JSON.stringify(ENGINE)} hook ${hookArgs}; fi\n`);
     chmodSync(path, 0o755);
     return path;
   };
-  const outer = agent("outer");
-  const inner = agent("inner");
-  const run = (payload, { nested = false, env = {} } = {}) => execFileSync(outer, [], {
-    input: JSON.stringify(payload),
-    env: { ...base, HC_TERMINAL_ID: "t1", REVIVE_HC: hc, NESTED: nested ? inner : "", FAKE_FG: "", ...env },
-  });
+  const outer = agent("outer", bin);
+  const inner = agent("inner", tool);
+  const named = join(dir, bin);
+  const run = (payload, { nested = false, direct = false, env = {} } = {}) => {
+    if (direct && !existsSync(named)) symlinkSync("/bin/sh", named);
+    return execFileSync(direct ? named : outer, direct ? [outer] : [], {
+      input: JSON.stringify(payload),
+      env: { ...base, HC_TERMINAL_ID: "t1", REVIVE_HC: hc, NESTED: nested ? inner : "", DIRECT: direct ? inner : "", FAKE_FG: "", ...env },
+    });
+  };
   const calls = () => (existsSync(join(dir, "labels.log")) ? readFileSync(join(dir, "labels.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
   const gets = () => (existsSync(join(dir, "gets.log")) ? readFileSync(join(dir, "gets.log"), "utf8").trim().split("\n") : []);
   const set = (calls) => Object.fromEntries(calls.flat().map((a) => [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]));
@@ -104,6 +110,12 @@ test("the foreground agent's SessionStart is remembered, with its flags", POSIX_
 test("a `claude -p` the agent runs as a tool records nothing", POSIX_HARNESS, () => {
   const { run, calls } = setup();
   run(start, { nested: true });
+  assert.deepEqual(calls(), []);
+});
+
+test("a `claude -p` omp runs as a tool, with no shell between, records nothing", POSIX_HARNESS, () => {
+  const { run, calls } = setup({ bin: "omp", argv: ["omp"], app: "omp", tool: "claude" });
+  run(start, { direct: true });
   assert.deepEqual(calls(), []);
 });
 
@@ -283,6 +295,18 @@ test("a tool call's hooks are not the foreground agent's", () => {
   assert.deepEqual(hookOwner(table, 50, 20), { owned: false, agent: 40 }, "claude -p under a shell under claude");
   assert.deepEqual(hookOwner(table, 50, 40), { owned: true, agent: 40 });
   assert.deepEqual(hookOwner(table, 30, 20), { owned: true, agent: 20 });
+  // omp starts a tool's program itself: no shell sits between the two agents.
+  const omp = new Map([
+    [10, { ppid: 1, argv: ["/bin/zsh", "-l"] }],
+    [20, { ppid: 10, argv: ["omp"] }],
+    [30, { ppid: 20, argv: ["claude", "-p", "hi"] }],
+    [40, { ppid: 30, argv: ["/bin/sh", "-c", "node revive.mjs hook"] }],
+    [50, { ppid: 20, argv: ["node", "/usr/local/bin/codex", "exec", "hi"] }],
+    [60, { ppid: 50, argv: ["/usr/local/lib/codex/codex", "exec", "hi"] }],
+  ]);
+  assert.deepEqual(hookOwner(omp, 40, 20), { owned: false, agent: 30 }, "claude -p right under omp");
+  assert.deepEqual(hookOwner(omp, 60, 20), { owned: false, agent: 60 }, "codex exec, behind its own wrapper, right under omp");
+  assert.deepEqual(hookOwner(omp, 20, 20), { owned: true, agent: 20 }, "omp's own hook");
 });
 
 test("an agent behind a wrapper is still the foreground's", () => {

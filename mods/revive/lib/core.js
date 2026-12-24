@@ -958,21 +958,23 @@ export function attendedFlags(key, flags = []) {
  * Whether a hook belongs to the agent in the terminal's foreground (`target`).
  * `table` maps pid → { ppid, argv }; the walk goes up from the hook's parent
  * and must reach `target`. On the way, the agent processes must sit next to
- * each other: an agent and the wrapper that started it (`node …/bin/codex`
- * running the native `codex`, a launcher script whose own name is something
- * else) are one agent. An agent, then a shell, then another agent is a tool
- * call: a `claude -p` the foreground agent ran, whose hooks are not its own.
+ * each other and be the same agent: an agent and the wrapper that started it
+ * (`node …/bin/codex` running the native `codex`, a launcher script whose own
+ * name is something else) are one agent. An agent, then a shell, then another
+ * agent is a tool call: a `claude -p` the foreground agent ran, whose hooks are
+ * not its own. So is an agent right under a different one: omp starts a tool's
+ * program itself, with no shell between.
  * The first agent found above the hook is returned with the verdict.
  */
 export function hookOwner(table, start, target) {
-  let first = null, ended = false;
+  let first = null, key = null, ended = false;
   for (let pid = start, hops = 0; pid > 1 && hops < 64; hops++) {
     const proc = table.get(pid);
     if (!proc) return { owned: false, agent: first };
-    const isAgent = Boolean(agentKey(null, proc.argv));
-    if (isAgent && ended) return { owned: false, agent: first };
-    if (isAgent && first === null) first = pid;
-    if (!isAgent && first !== null) ended = true;
+    const found = agentKey(null, proc.argv);
+    if (found && first !== null && (ended || found !== key)) return { owned: false, agent: first };
+    if (found && first === null) { first = pid; key = found; }
+    if (!found && first !== null) ended = true;
     if (pid === target) return { owned: true, agent: first };
     pid = proc.ppid;
   }
