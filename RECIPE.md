@@ -473,7 +473,8 @@ Not checked yet: a real reboot with a Muse session open.
   code but 0, 3 for no such terminal, and 126 or 127 for no `hc`), and the shell's parent
   is not a shell that ran the block (`REVIVE_SHELL`, which the block exports as its `$$`).
   A shell started by hand inside the terminal's costs one `hc get`. That first `hc get`
-  has no time limit. A profile with `set -e` goes on when `hc` or `node` fails.
+  has no time limit. A profile with `set -e` or `set -u` goes on when `hc` or `node`
+  fails.
 - `check` resumes only when all hold: it runs in the terminal's own shell (`$$` is the
   terminal's pid, or the walk up from `$$` reaches it without passing another shell or
   `REVIVE_SHELL`: the child of a pty wrapper such as Kiro CLI's), the terminal's program is not the remembered one (another pid, or the
