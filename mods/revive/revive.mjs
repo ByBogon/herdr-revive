@@ -2017,8 +2017,9 @@ export function shellBlock(engine = ENGINE) {
     BEGIN,
     "# Resume the coding agent a herdr terminal lost to a restart or reboot.",
     "# REVIVE_DEBUG=1 says why it did or didn't.",
-    `if [ -n "$HC_TERMINAL_ID" ] && [ -f ${q} ] && command -v node >/dev/null 2>&1; then`,
-    // `||` after what can fail: a profile with `set -e` would end there.
+    `if [ -n "\${HC_TERMINAL_ID-}" ] && [ -f ${q} ] && command -v node >/dev/null 2>&1; then`,
+    // `||` after what can fail, `${…-}` for what may be unset: with `set -e` or
+    // `set -u` in the profile, the block or the shell would stop there.
     `  __revive_status=0`,
     `  __revive_j="$("\${REVIVE_HC:-hc}" get "$HC_TERMINAL_ID" --json 2>/dev/null)" || __revive_status=$?`,
     // Two cheap tests before starting node: a session is remembered here, and
@@ -2029,22 +2030,22 @@ export function shellBlock(engine = ENGINE) {
     // again. 3 is hc's "no such terminal", 126 and 127 the shell's "can't run hc".
     `  case "$__revive_status:$__revive_j" in *'"revive.session"'*) __revive_has=1 ;; 0:*|3:*|12[67]:*) __revive_has= ;; *) __revive_has=1 ;; esac`,
     `  if [ -z "$__revive_has" ]; then`,
-    `    if [ -n "$REVIVE_DEBUG" ]; then echo "revive: nothing remembered on $HC_TERMINAL_ID" >&2; fi`,
-    `  elif [ "$REVIVE_SHELL" = "$PPID" ]; then`,
-    `    if [ -n "$REVIVE_DEBUG" ]; then echo "revive: a shell started inside the terminal's own shell" >&2; fi`,
+    `    if [ -n "\${REVIVE_DEBUG-}" ]; then echo "revive: nothing remembered on $HC_TERMINAL_ID" >&2; fi`,
+    `  elif [ "\${REVIVE_SHELL-}" = "$PPID" ]; then`,
+    `    if [ -n "\${REVIVE_DEBUG-}" ]; then echo "revive: a shell started inside the terminal's own shell" >&2; fi`,
     `  else`,
-    `    if [ -n "$REVIVE_DEBUG" ]; then __revive="$(node ${q} check --shell $$)" || :`,
+    `    if [ -n "\${REVIVE_DEBUG-}" ]; then __revive="$(node ${q} check --shell $$)" || :`,
     `    else __revive="$(node ${q} check --shell $$ 2>/dev/null)" || :; fi`,
     // The agent is interactive: start it at the first prompt, once the rc
     // files are done and the terminal is the shell's again (an instant
     // prompt, for one, holds on to it while they run).
     `    if [ -z "$__revive" ]; then unset __revive`,
-    `    elif [ -n "$ZSH_VERSION" ]; then`,
+    `    elif [ -n "\${ZSH_VERSION-}" ]; then`,
     `      __revive_run() { add-zsh-hook -d precmd __revive_run; eval "$__revive"; unset __revive; unfunction __revive_run; }`,
     `      autoload -Uz add-zsh-hook && add-zsh-hook precmd __revive_run`,
-    `    elif [ -n "$BASH_VERSION" ]; then`,
+    `    elif [ -n "\${BASH_VERSION-}" ]; then`,
     `      __revive_run() { PROMPT_COMMAND="\${PROMPT_COMMAND#__revive_run;}"; eval "$__revive"; unset __revive; unset -f __revive_run; }`,
-    `      PROMPT_COMMAND="__revive_run;\${PROMPT_COMMAND}"`,
+    `      PROMPT_COMMAND="__revive_run;\${PROMPT_COMMAND-}"`,
     `    else eval "$__revive"; unset __revive; fi`,
     `  fi`,
     `  unset __revive_j __revive_status __revive_has`,

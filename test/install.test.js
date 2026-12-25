@@ -276,21 +276,25 @@ test("an hc that failed hasn't said that nothing is remembered: the shell block 
   assert.equal(asked(null), false, "no hc to ask");
 });
 
-for (const sh of ["sh", "bash", "zsh"]) {
-  test(`${sh}: a profile with errexit goes on when hc fails, and the shell block still asks the engine (#134)`, POSIX_HARNESS, (t) => {
+for (const [sh, options] of ["sh", "bash", "zsh"].flatMap((sh) => [[sh, "set -e"], [sh, "set -eu"]])) {
+  test(`${sh}: a profile with \`${options}\` goes on when hc fails, and the shell block still asks the engine (#134)`, POSIX_HARNESS, (t) => {
     try { execFileSync("sh", ["-c", `command -v ${sh}`]); } catch { t.skip(`${sh} not installed`); return; }
     // The exit codes of hc and node, and whether the engine is asked.
     for (const [hc, node, asked] of [[1, 0, true], [3, 0, false], [1, 1, true]]) {
-      for (const debug of ["", "1"]) {
+      for (const debug of [undefined, "1"]) {
         const { env, started } = fakeTools(1);
         const bin = dirname(env.REVIVE_HC);
         writeFileSync(env.REVIVE_HC, `#!/bin/sh\nexit ${hc}\n`);
         writeFileSync(join(bin, "node"), `#!/bin/sh\necho started >> "${bin}/node.log"\necho :\nexit ${node}\n`);
-        const r = spawnSync(sh, ["-c", `set -e\n${shellBlock(ENGINE)}\necho reached`], { env: { ...env, ZDOTDIR: bin, REVIVE_DEBUG: debug }, encoding: "utf8" });
+        const r = spawnSync(sh, ["-c", `${options}\n${shellBlock(ENGINE)}\necho reached`], {
+          env: { ...env, ZDOTDIR: bin, REVIVE_DEBUG: debug, REVIVE_SHELL: undefined, PROMPT_COMMAND: undefined }, encoding: "utf8",
+        });
         assert.equal(r.stdout, "reached\n", `hc exits with ${hc}, node with ${node}, REVIVE_DEBUG=${debug}: ${r.stderr}`);
         assert.equal(started(), asked, `hc exits with ${hc}`);
       }
     }
+    const outside = { ...process.env, HC_TERMINAL_ID: undefined, ZDOTDIR: "/nonexistent" };
+    assert.equal(spawnSync(sh, ["-c", `${options}\n${shellBlock(ENGINE)}\necho reached`], { env: outside, encoding: "utf8" }).stdout, "reached\n");
   });
 }
 
