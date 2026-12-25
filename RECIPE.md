@@ -391,10 +391,14 @@ Not checked yet: a real reboot with a Muse session open.
   `../revive.mjs` from there, so the extension must be linked, not copied away from the
   mod. It listens for SIGTERM and SIGHUP from its first `session_start` to the
   `session_shutdown`, once however often a session starts. The hook gives up after 10
-  seconds, and a hook that fails or can't start `node` is dropped without holding up the
-  next one.
+  seconds, and a hook that fails or can't start `node` doesn't hold up the next one. It
+  runs with `--report` and the time its `hc` calls have to be over by, 9 seconds after
+  the extension started it: an `hc label` still running when the extension goes on could
+  write over the next session's record. Its exit code says whether it did what it was
+  asked, and when the session in the terminal couldn't be recorded, the extension shows a
+  warning (`ctx.ui.notify`). Not for one the person has left since.
 - omp's extension (checked against omp 18.16.0) works like pi's, through the same
-  `lib/extension.js`, and runs `revive.mjs hook --agent omp`. It differs in two ways.
+  `lib/extension.js`, and runs `revive.mjs hook --report MS --agent omp`. It differs in two ways.
   omp's `session_shutdown` carries no reason: the extension listens for SIGTERM and
   SIGHUP itself and sends `SessionEnd` with reason `prompt_input_exit` only when neither
   came first (a person's `/exit`, Ctrl+C or Ctrl+D); a reboot, a core restart or a
@@ -455,10 +459,19 @@ Not checked yet: a real reboot with a Muse session open.
 - Hook payloads are read the same for every agent: the event with its first letter
   capitalized (Cursor's `sessionStart`), the id from `session_id` or else
   `conversation_id`, the folder from `cwd` or else `workspace_roots[0]`.
+- `check`, `list` and the hooks of pi's and omp's extension ask `hc get` and `hc ls` again
+  after 3 and 6 seconds without an answer, unless the terminal's socket is gone by then,
+  and give up after 9 seconds. The first answer counts and the other calls are killed. An
+  error is an answer too, unless another call may still have a better one. Everything else
+  asks once, also the hooks other agents run: they can overlap, so an answer that came
+  late could end up over a newer session's record. `hc label` is sent once everywhere:
+  herdr-core still applies one whose `hc` was killed.
 - The shell block asks `${REVIVE_HC:-hc}` for the terminal and starts node only when its
-  answer has a `revive.session` label and the shell's parent is not a shell that ran the
-  block (`REVIVE_SHELL`, which the block exports as its `$$`). A shell started by hand
-  inside the terminal's costs one `hc get`.
+  answer has a `revive.session` label, or when `hc` failed and so didn't say (any exit
+  code but 0, 3 for no such terminal, and 126 or 127 for no `hc`), and the shell's parent
+  is not a shell that ran the block (`REVIVE_SHELL`, which the block exports as its `$$`).
+  A shell started by hand inside the terminal's costs one `hc get`. That first `hc get`
+  has no time limit.
 - `check` resumes only when all hold: it runs in the terminal's own shell (`$$` is the
   terminal's pid, or the walk up from `$$` reaches it without passing another shell or
   `REVIVE_SHELL`: the child of a pty wrapper such as Kiro CLI's), the terminal's program is not the remembered one (another pid, or the
@@ -472,6 +485,12 @@ Not checked yet: a real reboot with a Muse session open.
   bold yellow, then `  not resuming Claude Code session 9e458eb4: it was started with
   CLAUDE_CONFIG_DIR.` and, dim, ` Resume it by hand from the Revive dialog.`), and marks the terminal
   `revive.failed`, so the next shell stays quiet.
+- When `hc get` fails or never answers, `check` says `  couldn't look up this terminal's
+  session in herdr-core.` and, dim, ` If it had one, resume it from the Revive dialog.`
+  When herdr-core doesn't confirm the mark that a resume starts, it says `  not resuming
+  omp session 9e458eb4: herdr-core didn't confirm the resume.` and starts nothing. Neither
+  marks the terminal failed. No such terminal is an answer: nothing is said. Nor is it with
+  `REVIVE_AUTO=0`, or when the core is down.
 - **Resume** in the dialog refuses a record whose folder failed the check, and names the
   folder (*Won't resume: its folder ~/w is missing, not yours, or writable by others.*).
   It refuses a record with needs too, keeps the record, and names them with the command
@@ -564,7 +583,9 @@ Not checked yet: a real reboot with a Muse session open.
   older install left in another bash file (`.bash_profile`, `.bash_login`, `.profile`,
   `.bashrc`) is taken out when bash's is written. A file without Revive in it is never
   rewritten by install or uninstall.
-- Hooks never fail an agent: every error is swallowed and the exit code is 0.
+- Hooks never fail an agent: every error is swallowed and the exit code is 0. With
+  `--report` (pi's and omp's extension) it is 1 when `hc` failed or didn't answer. No such
+  terminal, no `hc` and a core that is down are not failures: there is no record to write.
 - Under `herdr-app check` (Herdr's `checking()`, 0.1.16 and later), render home,
   the snapshot list, naming and detail panels, and the worktree preview with
   sample data. Skip the engine, refresh timer and update check. Access

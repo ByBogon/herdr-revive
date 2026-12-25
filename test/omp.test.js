@@ -92,7 +92,8 @@ test("omp's session start and /exit reach the engine as Claude-shaped hooks", as
   omp.handlers.session_start({ type: "session_start" }, ctx());
   await omp.handlers.session_shutdown({ type: "session_shutdown" }, ctx());
   const [[args, start], [, end]] = omp.log();
-  assert.deepEqual(args, ["hook", "--agent", "omp"]);
+  assert.deepEqual(args, ["hook", "--report", args[2], "--agent", "omp"]);
+  assert.ok(Math.abs(Number(args[2]) - Date.now()) < 60_000, "the time its hc calls have to be over by");
   assert.equal(start.hook_event_name, "SessionStart");
   assert.equal(start.session_id, ID);
   assert.equal(start.transcript_path, FILE);

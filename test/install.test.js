@@ -213,7 +213,7 @@ test("REVIVE_DEBUG=1 says why a shell didn't resume", POSIX_HARNESS, () => {
   const bin = mkdtempSync(join(tmpdir(), "revive-bin-"));
   writeFileSync(join(bin, "hc"), "#!/bin/sh\necho '{\"labels\":{}}'\n");
   chmodSync(join(bin, "hc"), 0o755);
-  const env = { ...process.env, HC_TERMINAL_ID: "t1", PATH: `${bin}:${process.env.PATH}` };
+  const env = { ...process.env, HC_TERMINAL_ID: "t1", REVIVE_HC: join(bin, "hc"), PATH: `${bin}:${process.env.PATH}` };
   const quiet = execFileSync("sh", ["-c", shellBlock(ENGINE)], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   assert.equal(quiet, "");
   const r = execFileSync("sh", ["-c", `{\n${shellBlock(ENGINE)}\n} 2>&1`], { env: { ...env, REVIVE_DEBUG: "1" }, encoding: "utf8" });
@@ -255,6 +255,21 @@ test("the shell block honors REVIVE_HC and doesn't start node in a shell started
   const out = execFileSync("sh", ["-c", `{\n${shellBlock(ENGINE)}\n} 2>&1`], { env: { ...nested.env, REVIVE_SHELL: String(process.pid), REVIVE_DEBUG: "1" }, encoding: "utf8" });
   assert.ok(!nested.started(), "a shell started by hand inside the terminal's doesn't start node");
   assert.match(out, /a shell started inside the terminal's own shell/);
+});
+
+test("an hc that failed hasn't said that nothing is remembered: the shell block asks the engine (#134)", POSIX_HARNESS, () => {
+  const asked = (script) => {
+    const { env, started } = fakeTools(1);
+    if (script) writeFileSync(env.REVIVE_HC, `#!/bin/sh\n${script}\n`);
+    else env.REVIVE_HC = "/nonexistent/hc";
+    execFileSync("sh", ["-c", shellBlock(ENGINE)], { env, stdio: ["ignore", "pipe", "pipe"] });
+    return started();
+  };
+  assert.equal(asked("exit 1"), true, "an error");
+  assert.equal(asked("kill -9 $$"), true, "killed");
+  assert.equal(asked(`echo '{"labels":{}}'`), false, "nothing remembered");
+  assert.equal(asked("exit 3"), false, "hc's \"no such terminal\"");
+  assert.equal(asked(null), false, "no hc to ask");
 });
 
 test("the shell block exports its pid for the shells started from it", POSIX_HARNESS, () => {

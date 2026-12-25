@@ -2,11 +2,14 @@
 // Revive's engine. The mod can't run for a terminal while the app is closed or
 // the machine is rebooting, so the work happens where the session lives:
 //
-//   revive.mjs hook [--agent K]   an agent's SessionStart and SessionEnd (Claude Code, Codex,
+//   revive.mjs hook [--agent K] [--report MS]
+//                                 an agent's SessionStart and SessionEnd (Claude Code, Codex,
 //                                 Droid, Cursor, Copilot CLI, Antigravity CLI, Muse's through
 //                                 its plugin, pi's through pi/revive.ts, omp's through
 //                                 omp/revive.ts and OpenCode's through opencode/tui.js):
-//                                 remember the session on its terminal, or forget it
+//                                 remember the session on its terminal, or forget it;
+//                                 --report: be done with hc by MS (epoch), and exit
+//                                 with 1 when it couldn't
 //   revive.mjs check --shell PID  from the shell's rc file: print the commands that
 //                                 resume a session lost to a restart, or nothing
 //   revive.mjs failed             the resume printed by `check` gave up at once
@@ -34,20 +37,22 @@
 //   revive.mjs broadcast [--text TEXT]
 //                                 type the pre-reboot message (or TEXT) into every running agent
 //
-// Hooks never fail an agent: every error is swallowed and the exit code is 0.
+// Hooks never fail an agent: every error is swallowed and the exit code is 0,
+// except for pi's and omp's extension, which asks (--report) and tells the person.
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, renameSync, realpathSync, readlinkSync, rmSync, rmdirSync, statSync, lstatSync, symlinkSync, chmodSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
+import { setTimeout as pause } from "node:timers/promises";
 import { delimiter, dirname, isAbsolute, join, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
   AGENTS, agentKey, carriedFlags, safeFlags, attendedFlags, restores, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs, forgetArgs, recordArgs,
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
-  canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore, codexResumeSession, command, greetsInline, typingAgentKey, canFork,
+  canonicalSession, sessionIdentity, isPowerShell, resumeScriptPwsh, notResumingLine, unansweredLine, parseWinProcesses, psQuote, canRestore, codexResumeSession, command, greetsInline, typingAgentKey, canFork,
 } from "./lib/core.js";
 import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSessionFiles, findSession, savedCodexFork, sessionDir, snapshotSessionOnDisk, stoppedCodexAvailable } from "./lib/sessions.js";
 import { canStartWorktree, inspectWorktree, reconcileWorktree, submitWorktreeOperation } from "./lib/worktree.js";
@@ -119,10 +124,49 @@ const hcBin = () => (hcExe ??= process.env.REVIVE_HC || whichCli("hc") || "hc");
  */
 export const hcEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith("CLAUDE_CODE_") && k !== "CLAUDECODE"));
 
-async function hc(args, env = process.env, { timeout = 10_000 } = {}) {
-  const { stdout } = await run(hcBin(), args, { env: hcEnv(env), maxBuffer: 8 * 1024 * 1024, timeout });
+/** When this process has to be done with `hc`, in ms since it started (see `hook`). */
+let hcUntil = Infinity;
+
+async function hc(args, env = process.env, { timeout = 10_000, signal } = {}) {
+  const left = Math.min(timeout, Math.ceil(hcUntil - performance.now()));
+  if (left <= 0) throw new Error(`no time left for hc ${args[0]}`);
+  const { stdout } = await run(hcBin(), args, { env: hcEnv(env), maxBuffer: 8 * 1024 * 1024, timeout: left, signal });
   return stdout;
 }
+
+/**
+ * `hc` for a question (`get`, `ls`). An `hc` that answers in 0.1 s most of the
+ * time can hang (#134), so a call without an answer is asked again after 3 and
+ * 6 seconds, and given up after 9. The first answer counts and the other calls
+ * are killed. An error is an answer too, unless another call may still have a
+ * better one. With the terminal's socket gone nothing is asked again: `hc` would
+ * start a new core.
+ *
+ * For `check`, `list` and the hooks of pi's and omp's extension, which run one
+ * after another. Not where an answer that came late could end up as a write over
+ * a newer session's record, and never for `label`: herdr-core still applies one
+ * whose `hc` was killed.
+ */
+async function ask(args) {
+  const rest = new AbortController();
+  const { signal } = rest;
+  let alone = true;
+  const calls = [0, 3_000, 6_000].map(async (wait) => {
+    if (wait) {
+      await pause(wait, null, { signal });
+      if (!(await coreUp())) throw new Error("herdr-core is not up");
+      alone = false;
+    }
+    try { return await hc(args, process.env, { timeout: 9_000 - wait, signal }); }
+    catch (err) { if (alone || noTerminal(err)) rest.abort(); throw err; }
+  });
+  try { return await Promise.any(calls); }
+  catch (err) { throw err.errors.find(noTerminal) ?? err.errors[0]; }
+  finally { rest.abort(); }
+}
+
+/** Whether `hc` said there is no such terminal (exit code 3), or there is no `hc`: an answer, not a failure to report. */
+const noTerminal = (err) => err.code === 3 || err.code === "ENOENT";
 
 /**
  * The socket an `hc` with no HC_TERMINAL_SOCKET talks to: the default core's,
@@ -145,15 +189,15 @@ function coreUp(socket = process.env.HC_TERMINAL_SOCKET) {
   });
 }
 
-const getTerminal = async (t) => JSON.parse(await hc(["get", t, "--json"]));
+const getTerminal = async (t, call = hc) => JSON.parse(await call(["get", t, "--json"]));
 const label = (t, args) => (args.length ? hc(["label", t, ...args]) : null);
 
-async function listTerminals({ localOnly = false } = {}) {
-  const inventory = JSON.parse(await hc(["ls", "--json"]));
+async function listTerminals({ localOnly = false, call = hc } = {}) {
+  const inventory = JSON.parse(await call(["ls", "--json"]));
   if (localOnly && !Array.isArray(inventory.terminals)) throw new Error("Couldn't verify the local terminal inventory. Try again.");
   const { terminals = [] } = inventory;
   const all = await Promise.all(terminals.filter((t) => !localOnly || terminalAddress(t.address)).map(async (x) => {
-    try { return await getTerminal(x.address); }
+    try { return await getTerminal(x.address, call); }
     catch {
       if (localOnly) throw new Error("Couldn't verify the local terminal inventory. Try again.");
       return null;
@@ -298,6 +342,11 @@ const foregroundStamp = (pid, since) => pid && since ? `${pid}:${since}` : null;
 async function hook(args = []) {
   // REVIVE_DEBUG=1 in the agent's environment: why a hook recorded nothing, on stderr.
   const skip = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive hook: ${why}\n`); };
+  // --report is pi's and omp's extension. After the time it names, it gives this
+  // hook up and starts the next session's, and an `hc label` still running could
+  // write over that session's record.
+  const report = args.indexOf("--report");
+  if (report >= 0) hcUntil = Number(args[report + 1]) - performance.timeOrigin;
   const payload = hookPayload(await readStdin());
   let t = process.env.HC_TERMINAL_ID;
   const { event, session } = payload;
@@ -314,7 +363,9 @@ async function hook(args = []) {
   if (!(await coreUp())) return skip("herdr-core is not up");
   let table = null;
   let terminal;
-  if (t) terminal = await getTerminal(t);
+  // Other agents' hooks ask once: they can overlap, so an answer that came late
+  // could end up over a newer session's record.
+  if (t) terminal = await getTerminal(t, report >= 0 ? ask : hc);
   else {
     table = await processes();
     terminal = await terminalOfHook(table);
@@ -658,7 +709,14 @@ async function check(args) {
   const shellPid = Number(args[args.indexOf("--shell") + 1]);
   // Which shell reads what this prints: POSIX sh (zsh, bash) or PowerShell's block.
   const dialect = args.includes("--dialect") && args[args.indexOf("--dialect") + 1] === "pwsh" ? "pwsh" : "posix";
-  const terminal = await getTerminal(t);
+  // Something is remembered here, or the shell block couldn't tell: a failure is
+  // said, not silent. Not to a shell that never resumes by itself, nor when the
+  // core is gone, and its terminals with it.
+  const unanswered = (line) => async (err) => {
+    if (!noTerminal(err) && process.env.REVIVE_AUTO !== "0" && await coreUp()) process.stdout.write(`${line}\n`);
+    throw err;
+  };
+  const terminal = await getTerminal(t, ask).catch(unanswered(unansweredLine({ dialect })));
   const rec = loadRecord(terminal.labels, terminal.address || t);
   // The terminal's own shell is the common case and needs no ps. A shell a
   // wrapper runs as its child is the terminal's too (ownShell).
@@ -683,8 +741,8 @@ async function check(args) {
   if (!verdict.go && verdict.hint) {
     // Said once: marked failed, the next shell stays quiet; the dialog offers it by hand.
     // Not when it is only unknown for now: the next start asks again.
-    if (!verdict.retry) await label(t, labelArgs({ failed: Date.now() }));
     process.stdout.write(`${notResumingLine(rec, verdict.why, { dialect })}\n`);
+    if (!verdict.retry) await label(t, labelArgs({ failed: Date.now() }));
     return;
   }
   if (!verdict.go) return;
@@ -700,7 +758,7 @@ async function check(args) {
     else if (chosen) debug("this resume can't carry the post-reboot message");
   } catch (e) { debug(`no greeting: ${e?.message ?? e}`); }
   // Mark it first: a second shell started from this one must not resume it again.
-  await label(t, resumedArgs({ pid, since, boot }));
+  await label(t, resumedArgs({ pid, since, boot })).catch(unanswered(notResumingLine(rec, "herdr-core didn't confirm the resume", { dialect })));
   const opts = { greeting: greet };
   process.stdout.write((dialect === "pwsh" ? resumeScriptPwsh(rec, ENGINE) : resumeScript(rec, ENGINE, opts)) + "\n");
 }
@@ -955,7 +1013,7 @@ function describe(t, since, focus, fgSince = null, procs = null, { forSnapshot =
 
 async function list(args) {
   const focus = args.includes("--focus") ? args[args.indexOf("--focus") + 1] : null;
-  const terminals = await listTerminals();
+  const terminals = await listTerminals({ call: ask });
   const procs = await inventoryProcesses(terminals, true);
   primeOwners(terminals);
   const since = (pid) => (pid ? procs.get(pid)?.since ?? null : null);
@@ -1963,7 +2021,9 @@ export function shellBlock(engine = ENGINE) {
     // this shell wasn't started by hand from one that ran this block (its
     // REVIVE_SHELL). Whether it is the terminal's own (its program, or the
     // shell a wrapper runs as its child), `check` decides from the processes.
-    `  case "$__revive_j" in *'"revive.session"'*) __revive_has=1 ;; *) __revive_has= ;; esac`,
+    // An hc that failed hasn't said that nothing is remembered: `check` asks
+    // again. 3 is hc's "no such terminal", 126 and 127 the shell's "can't run hc".
+    `  case "$?:$__revive_j" in *'"revive.session"'*) __revive_has=1 ;; 0:*|3:*|12[67]:*) __revive_has= ;; *) __revive_has=1 ;; esac`,
     `  if [ -z "$__revive_has" ]; then`,
     `    if [ -n "$REVIVE_DEBUG" ]; then echo "revive: nothing remembered on $HC_TERMINAL_ID" >&2; fi`,
     `  elif [ "$REVIVE_SHELL" = "$PPID" ]; then`,
@@ -1995,12 +2055,13 @@ export function shellBlock(engine = ENGINE) {
  * shellBlock for PowerShell's profile, pwsh 7 and Windows PowerShell 5.1 alike
  * (so: no `??`, no `&&`, and ASCII only, since 5.1 reads a profile without a
  * byte-order mark as the ANSI code page). The same steps: two cheap tests
- * before starting node (a session is remembered here, and this isn't a shell
- * started by hand from one that ran this block), then `check`, whose output is
- * PowerShell (resumeScriptPwsh). It runs while the profile loads rather than at
- * the first prompt: PowerShell has no prompt hook to run an interactive
- * program from, and nothing holds the console while a profile runs. Nothing in
- * it may break the shell starting up, so it all sits in a try.
+ * before starting node (a session is remembered here, or hc failed and didn't
+ * say, and this isn't a shell started by hand from one that ran this block),
+ * then `check`, whose output is PowerShell (resumeScriptPwsh). It runs while the
+ * profile loads rather than at the first prompt: PowerShell has no prompt hook
+ * to run an interactive program from, and nothing holds the console while a
+ * profile runs. Nothing in it may break the shell starting up, so it all sits
+ * in a try.
  */
 export function pwshBlock(engine = ENGINE) {
   const q = psQuote(engine);
@@ -2011,8 +2072,9 @@ export function pwshBlock(engine = ENGINE) {
     `if ($env:HC_TERMINAL_ID -and (Test-Path -LiteralPath ${q}) -and (Get-Command node -CommandType Application -ErrorAction Ignore)) {`,
     "  try {",
     "    $__revive_hc = if ($env:REVIVE_HC) { $env:REVIVE_HC } else { 'hc' }",
-    '    $__revive_j = (& $__revive_hc get $env:HC_TERMINAL_ID --json 2>$null) -join "`n"',
-    "    if ($__revive_j -notlike '*\"revive.session\"*') {",
+    // In a scope of its own: with the person's $ErrorActionPreference = 'Stop', an hc that fails would throw.
+    '    $__revive_j = (& { $ErrorActionPreference = "Continue"; $PSNativeCommandUseErrorActionPreference = $false; & $__revive_hc get $env:HC_TERMINAL_ID --json 2>$null }) -join "`n"',
+    "    if ($__revive_j -notlike '*\"revive.session\"*' -and (-not $LASTEXITCODE -or $LASTEXITCODE -eq 3)) {",
     '      if ($env:REVIVE_DEBUG) { [Console]::Error.WriteLine("revive: nothing remembered on $env:HC_TERMINAL_ID") }',
     "    } elseif ($env:REVIVE_SHELL -and $env:REVIVE_SHELL -eq [string](Get-CimInstance Win32_Process -Filter \"ProcessId=$PID\" -Property ParentProcessId -ErrorAction Ignore).ParentProcessId) {",
     "      if ($env:REVIVE_DEBUG) { [Console]::Error.WriteLine(\"revive: a shell started inside the terminal's own shell\") }",
@@ -2609,6 +2671,8 @@ async function main() {
     if (cmd.quiet) {
       // Quiet commands never fail an agent or a shell; REVIVE_DEBUG=1 still says why they stopped.
       if (process.env.REVIVE_DEBUG) process.stderr.write(`revive ${name}: ${err?.stack ?? err}\n`);
+      // No such terminal is nothing to report: a program started from one, such as an editor, keeps its HC_TERMINAL_ID.
+      if (name === "hook" && args.includes("--report") && !noTerminal(err)) process.exitCode = 1;
       return;
     }
     process.stderr.write(`${err?.message ?? err}\n`);
