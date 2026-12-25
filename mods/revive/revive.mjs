@@ -130,8 +130,18 @@ let hcUntil = Infinity;
 async function hc(args, env = process.env, { timeout = 10_000, signal } = {}) {
   const left = Math.min(timeout, Math.ceil(hcUntil - performance.now()));
   if (left <= 0) throw new Error(`no time left for hc ${args[0]}`);
-  const { stdout } = await run(hcBin(), args, { env: hcEnv(env), maxBuffer: 8 * 1024 * 1024, timeout: left, signal });
-  return stdout;
+  signal?.throwIfAborted();
+  // SIGKILL: an `hc` that doesn't end at SIGTERM would go on after it was given
+  // up, and its label could still land on the next session's. The same for a call
+  // that is left over, where execFile's own `signal` would send SIGTERM.
+  const call = run(hcBin(), args, { env: hcEnv(env), maxBuffer: 8 * 1024 * 1024, timeout: left, killSignal: "SIGKILL" });
+  signal?.addEventListener("abort", () => {
+    call.child?.kill("SIGKILL");
+    // A child of its own may hold these open, and node would wait for them.
+    call.child?.stdout?.destroy();
+    call.child?.stderr?.destroy();
+  }, { once: true });
+  return (await call).stdout;
 }
 
 /**
