@@ -34,12 +34,15 @@
   The other agents, a message starting with `-` (it would read as a flag) and an omp
   restore (no prompt there) resume without it. In PowerShell the script decides as it runs
   (`psGreeting`): only an `.exe`, a `.com` or a `.ps1` that reads as starting an `.exe` (npm's
-  shim: it names one, and no `.cmd` or `.bat`) gets the message. A `.cmd`
-  or `.bat` doesn't, since cmd reads its arguments again and an `&` in the message would
+  shim: a best-effort text check — it names an `.exe`, and names no `cmd`/`bat`, `comspec`,
+  `invoke-expression` or `iex` that could hand the text to cmd or re-parse it) gets the message.
+  A `.cmd` or `.bat` doesn't, since cmd reads its arguments again and an `&` in the message would
   start a command, nor does a function or alias, which could lead to one. It asks in the
   session's folder, where a relative `PATH` entry can find another program, and runs the
   one it asked about. PowerShell 7.2 to 7.6 can keep such an entry in the folder of an
-  earlier lookup until `PATH` changes, so the script changes it for the lookup. PowerShell 7.3
+  earlier lookup until `PATH` changes, so the script changes it for the lookup and restores it
+  in a `finally`; if checking throws for any reason (a profile's `Get-Command` wrapper, an
+  unreadable `.ps1`), the session resumes without the message and with `PATH` as it was. PowerShell 7.3
   and later pass the arguments whole with `$PSNativeCommandArgumentPassing = 'Windows'`, set
   in the script's own scope; before that the message's quotes and backslashes are escaped
   for the old rules. 5.1 differs from 7 for a trailing backslash, and splits a message

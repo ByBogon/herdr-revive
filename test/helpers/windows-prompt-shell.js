@@ -79,7 +79,14 @@ child.execFileSync = (bin, _args, options = {}) => {
   // The ACL check of the reboot messages file: private.
   // SLOW_ACL: too slow for the usual limit, as when every shell asks at once at boot.
   if (options.env?.REVIVE_SNAPSHOT_PATH) {
-    if (process.env.SLOW_ACL === "1" && options.timeout <= 15_000) throw Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" });
+    // ACL_MODE: how the reboot messages file's ACL check behaves ("slow-once",
+    // "always-timeout", "error"); ACL_LOG gets each attempt's timeout in ms.
+    const mode = process.env.ACL_MODE || (process.env.SLOW_ACL === "1" ? "slow-once" : "");
+    if (process.env.ACL_LOG) appendFileSync(process.env.ACL_LOG, `${options.timeout}\n`);
+    if (mode === "always-timeout" || (mode === "slow-once" && options.timeout <= 15_000)) {
+      throw Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" });
+    }
+    if (mode === "error") throw Object.assign(new Error("spawnSync EPERM"), { code: "EPERM" });
     return "";
   }
   assert.equal(bin, "ps-test");

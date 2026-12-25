@@ -1497,28 +1497,38 @@ const fitsWindows = (argv, msg) => argv.join(" ").length + msg.replace(/["\\]/g,
  * or without, or the name when there is none. A .cmd or .bat is out: cmd reads its arguments again, so an `&` in
  * the message would start a command. So is a function or an alias, which could
  * hand it to one, or a .ps1, unless it reads as one that starts an .exe, as
- * npm's do. From 7.3 on the arguments are passed whole, whatever the person
- * set, in this script's own scope; before that they are escaped here, for the
- * old rules, which 7.2 may have been told not to use.
+ * npm's do: it names one and nothing that would run cmd or re-parse the line
+ * (`cmd`, `bat`, `comspec`, `invoke-expression`, `iex` — a best-effort check,
+ * since a script's text isn't proof of what it runs). `$__revive_p` only
+ * becomes `$__revive_c` in that branch, so if checking fails or stops partway
+ * (a profile's `Get-Command` wrapper, a .ps1 that can't be read), PATH is
+ * restored and the plain resume runs without the message. From 7.3 on
+ * the arguments are passed whole, whatever the person set, in this script's
+ * own scope; before that they are escaped here, for the old rules, which 7.2
+ * may have been told not to use.
  */
 function psGreeting(rec, program, greeting) {
   const words = (msg) => (msg === null ? "@()" : `@(${AGENTS[rec.agent].greet(msg).map(psString).join(", ")})`);
+  const fallback = `  } catch { $__revive_a = @(); $__revive_p = ${psString(program)} }`;
   return [
     "  $__revive_a = @()",
     `  $__revive_p = ${psString(program)}`,
-    "  $__revive_path = $env:PATH",
-    "  $env:PATH = \"$__revive_path;\"",
-    `  $__revive_c = Get-Command ${psQuote(program)} -ErrorAction Ignore | Select-Object -First 1`,
-    "  $env:PATH = $__revive_path",
-    "  if ($__revive_c) { $__revive_p = $__revive_c }",
-    "  if ($__revive_c -and (($__revive_c.CommandType -eq 'Application' -and $__revive_c.Name -match '\\.(exe|com)$') -or",
-    "      ($__revive_c.CommandType -eq 'ExternalScript' -and $__revive_c.ScriptContents -match '(\\.|\\$)exe\\b' -and $__revive_c.ScriptContents -notmatch '\\b(cmd|bat)\\b'))) {",
-    "    $__revive_v = $PSVersionTable.PSVersion",
-    `    if ($__revive_v.Major -lt 6) { $__revive_a = ${words(psOldArgument(greeting, { desktop: true }))} }`,
-    `    elseif ($__revive_v.Major -eq 6 -or ($__revive_v.Major -eq 7 -and $__revive_v.Minor -lt 3)) { $PSNativeCommandArgumentPassing = 'Legacy'; $__revive_a = ${words(psOldArgument(greeting))} }`,
-    `    else { $PSNativeCommandArgumentPassing = 'Windows'; $__revive_a = ${words(greeting)} }`,
-    `    if ($__revive_a.Count) { ${psLine([["dim", GREETING_NOTE]])} }`,
-    "  }",
+    "  try {",
+    "    $__revive_path = $env:PATH",
+    "    try {",
+    "      $env:PATH = \"$__revive_path;\"",
+    `      $__revive_c = Get-Command ${psQuote(program)} -ErrorAction Ignore | Select-Object -First 1`,
+    "    } finally { $env:PATH = $__revive_path }",
+    "    if ($__revive_c -and (($__revive_c.CommandType -eq 'Application' -and $__revive_c.Name -match '\\.(exe|com)$') -or",
+    "        ($__revive_c.CommandType -eq 'ExternalScript' -and $__revive_c.ScriptContents -match '(\\.|\\$)exe\\b' -and $__revive_c.ScriptContents -notmatch 'cmd|bat|comspec|invoke-expression|\\biex\\b'))) {",
+    "      $__revive_p = $__revive_c",
+    "      $__revive_v = $PSVersionTable.PSVersion",
+    `      if ($__revive_v.Major -lt 6) { $__revive_a = ${words(psOldArgument(greeting, { desktop: true }))} }`,
+    `      elseif ($__revive_v.Major -eq 6 -or ($__revive_v.Major -eq 7 -and $__revive_v.Minor -lt 3)) { $PSNativeCommandArgumentPassing = 'Legacy'; $__revive_a = ${words(psOldArgument(greeting))} }`,
+    `      else { $PSNativeCommandArgumentPassing = 'Windows'; $__revive_a = ${words(greeting)} }`,
+    `      if ($__revive_a.Count) { ${psLine([["dim", GREETING_NOTE]])} }`,
+    "    }",
+    fallback,
   ];
 }
 

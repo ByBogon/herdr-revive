@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -597,6 +597,41 @@ for (const shell of POWERSHELLS) {
     assert.doesNotMatch(out, NOTES);
   });
 
+  test(`${shell}: a .ps1 naming cmd, bat, ComSpec or re-parsing gets no message`, () => {
+    for (const line of ["$cmdFile = 'claude.exe'", "$cmdPath = 'claude.exe'", '& $env:ComSpec /c "x"', 'Invoke-Expression "x"', "iex $x"]) {
+      const { got, out } = greet(shell, "ps1", ["Back & exit"], { prepare: (dir) => appendFileSync(join(dir, "claude.ps1"), `\n# ${line}\n`) });
+      assert.deepEqual(got, [RESUMED], line);
+      assert.doesNotMatch(out, NOTES, line);
+    }
+  });
+
+  test(`${shell}: a throwing Get-Command wrapper leaves the resume working and PATH as it was`, () => {
+    const before = [
+      "$global:was = $env:PATH",
+      "$global:enc = [Console]::OutputEncoding",
+      "function Get-Command { param($Name, $CommandType, $ErrorAction) if ($Name -eq 'claude') { throw 'profile Get-Command wrapper failed' } else { Microsoft.PowerShell.Core\\Get-Command @PSBoundParameters } }",
+    ].join("\n");
+    const after = '"same:$($global:was -ceq $env:PATH) enc:$($global:enc -eq [Console]::OutputEncoding)"';
+    const { got, out } = greet(shell, "ps1", ["Back"], { before, after });
+    assert.deepEqual(got, [RESUMED]);
+    assert.doesNotMatch(out, NOTES);
+    assert.match(out, /same:True enc:True/);
+  });
+
+  test(`${shell}: an unreadable .ps1 while checking gets a plain resume, even with ErrorActionPreference Stop`, () => {
+    const before = [
+      "$ErrorActionPreference = 'Stop'",
+      "$global:was = $env:PATH",
+      "$global:enc = [Console]::OutputEncoding",
+      "function Get-Command { param($Name, $ErrorAction) if ($Name -eq 'claude') { $o = [pscustomobject]@{ CommandType = 'ExternalScript'; Name = 'claude.ps1' }; $o | Add-Member -MemberType ScriptProperty -Name ScriptContents -Value { throw 'shim cannot be read' } -PassThru } else { Microsoft.PowerShell.Core\\Get-Command @PSBoundParameters } }",
+    ].join("\n");
+    const after = '"same:$($global:was -ceq $env:PATH) enc:$($global:enc -eq [Console]::OutputEncoding)"';
+    const { got, out } = greet(shell, "ps1", ["Back"], { before, after });
+    assert.deepEqual(got, [RESUMED]);
+    assert.doesNotMatch(out, NOTES);
+    assert.match(out, /same:True enc:True/);
+  });
+
   test(`${shell}: a message too long for a Windows command line is left out, and the session still resumes`, () => {
     const { got } = greet(shell, "exe", ["word ".repeat(7000), '"" '.repeat(9000), "word ".repeat(5000)]);
     assert.deepEqual(got.map((argv) => argv.length), [4, 4, 5]);
@@ -687,6 +722,50 @@ test("check gives PowerShell the post-reboot message after a reboot, when turned
   assert.match(check(true, at + 1000, { SLOW_ACL: "1" }), /'It''s back\.'/, "asked again when the first check times out");
   assert.doesNotMatch(check(false, at + 1000), /back/, "off");
   assert.doesNotMatch(check(true, at - 1000), /back/, "a core restart, not a reboot");
+});
+
+test("check checks the messages file ACL only after a reboot, with a bounded retry that fails closed", WINDOWS_ONLY, () => {
+  const root = temp("greet-acl");
+  const home = join(root, "home");
+  const work = join(root, "work");
+  const project = join(home, ".claude", "projects", work.replace(/[^A-Za-z0-9]/g, "-"));
+  for (const dir of [work, project]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(project, `${ID}.jsonl`), JSON.stringify({ cwd: work }) + "\n");
+  const file = join(root, "messages.json");
+  writeFileSync(file, JSON.stringify({ post: "It's back.", postOn: true }));
+  const at = 1_700_000_000_000;
+  const run = (boot, aclMode) => {
+    const aclLog = join(root, `acl-${boot}-${aclMode}.log`);
+    const r = spawnSync(process.execPath, ["--import", STORE_SHELL, ENGINE, "check", "--shell", "800", "--dialect", "pwsh"], {
+      encoding: "utf8",
+      env: {
+        ...process.env, TEST_HOME: home, TEST_WORK: work, CALL_LOG: join(root, "calls.jsonl"), HC_TERMINAL_ID: "t1", REVIVE_SHELL: "",
+        CLAUDE_CONFIG_DIR: "", REVIVE_MESSAGES: file, REVIVE_BOOT_MS: String(boot), ACL_LOG: aclLog, ACL_MODE: aclMode,
+        TERMINAL_LABELS: JSON.stringify({ "revive.agent": "claude", "revive.session": ID, "revive.cwd": work, "revive.shell": "1", "revive.at": String(at) }),
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const timeouts = existsSync(aclLog) ? readFileSync(aclLog, "utf8").trim().split("\n").filter(Boolean).map(Number) : [];
+    return { out: r.stdout, timeouts };
+  };
+
+  const slowOnce = run(at + 1000, "slow-once");
+  assert.match(slowOnce.out, /'It''s back\.'/);
+  assert.deepEqual(slowOnce.timeouts, [15_000, 30_000]);
+
+  const bothTimeout = run(at + 1000, "always-timeout");
+  assert.doesNotMatch(bothTimeout.out, /back/);
+  assert.match(bothTimeout.out, /--resume/);
+  assert.deepEqual(bothTimeout.timeouts, [15_000, 30_000]);
+
+  const nonTimeout = run(at + 1000, "error");
+  assert.doesNotMatch(nonTimeout.out, /back/);
+  assert.deepEqual(nonTimeout.timeouts, [15_000], "a non-timeout error is not retried");
+
+  const coreRestart = run(at - 1000, "always-timeout");
+  assert.doesNotMatch(coreRestart.out, /back/);
+  assert.match(coreRestart.out, /--resume/);
+  assert.deepEqual(coreRestart.timeouts, [], "no ACL check at all when the machine did not reboot");
 });
 
 // ── install ─────────────────────────────────────────────────────────────────

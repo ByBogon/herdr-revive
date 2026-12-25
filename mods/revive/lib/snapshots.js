@@ -118,10 +118,11 @@ while ($p) {
 const windowsPowerShell = () => join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 
 // `patient`: once more, with longer, when it times out: at boot every shell asks at once.
+// Only up to 45 s in all: the post-reboot message is worth a short wait, never holding up a resume.
 function privateWindowsPath(path, target = true, { patient = false } = {}) {
   if (!snapshotFolder(path, true)) return false;
   const exe = windowsPowerShell();
-  for (const timeout of patient ? [15_000, 90_000] : [15_000]) {
+  for (const timeout of patient ? [15_000, 30_000] : [15_000]) {
     try {
       execFileSync(exe,
         ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(WIN_PRIVATE, "utf16le").toString("base64")], {

@@ -60,7 +60,7 @@ import {
   snapshotFolder, snapshotId, terminalAddress, validateSnapshotName, workspaceLabel, reserveOpen, releaseOpen, readyOpen, canSubmit,
   readWorktreeJournal, writeWorktreeJournal,
 } from "./lib/snapshots.js";
-import { DEFAULTS, bootTime, greeting, messagesFile, readMessages, writeMessages } from "./lib/messages.js";
+import { DEFAULTS, bootTime, greeting, messagesFile, readMessages, rebooted, writeMessages } from "./lib/messages.js";
 
 const run = promisify(execFile);
 const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
@@ -679,14 +679,18 @@ async function check(args) {
   if (!hasTranscript(rec)) { debug("the session has no transcript; forgot it"); await label(t, clearArgs()); return; }
   // After a reboot, and only when turned on: the post-reboot message. Decided
   // before the resume is marked, which moves the record's time past the boot.
-  // Only where it can go on the resume's command line as the first prompt.
+  // Only where it can go on the resume's command line as the first prompt, and
+  // after a real reboot: reading the messages file checks its ACL, which can
+  // take seconds at boot and is never worth it on a core-only restart.
   const boot = bootTime();
   let greet = null;
-  try {
-    const chosen = greeting(readMessages(messagesFile(), { patient: true }), rec, boot);
-    if (chosen && greetsInline(rec, chosen)) greet = chosen;
-    else if (chosen) debug("this resume can't carry the post-reboot message");
-  } catch (e) { debug(`no greeting: ${e?.message ?? e}`); }
+  if (rebooted(rec, boot)) {
+    try {
+      const chosen = greeting(readMessages(messagesFile(), { patient: true }), rec, boot);
+      if (chosen && greetsInline(rec, chosen)) greet = chosen;
+      else if (chosen) debug("this resume can't carry the post-reboot message");
+    } catch (e) { debug(`no greeting: ${e?.message ?? e}`); }
+  }
   // Mark it first: a second shell started from this one must not resume it again.
   await label(t, resumedArgs({ pid, since, boot }));
   const opts = { greeting: greet };
