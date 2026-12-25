@@ -83,6 +83,8 @@ terminal (not `-p`, `--mode json|rpc` (omp also `rpc-ui`), `--no-session`, omp's
   the session file, and the transcript check looks only at that file.
 - A pi or omp started before the extension was installed is not recorded (for pi: or
   before `/reload`).
+- When a session can't be recorded because herdr-core doesn't answer, both show a warning:
+  after a restart, the terminal may not come back to it.
 
 **pi** is community-maintained, tested with pi 1.4.0; a new pi release may change its
 flags, `--session`/`--fork` or how it ends on a signal.

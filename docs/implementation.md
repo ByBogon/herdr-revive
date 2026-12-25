@@ -84,7 +84,8 @@
   call answers for every folder a `list` needs.
 - The shell block (`pwshBlock`) is ASCII only, so Windows PowerShell 5.1 reads it in any
   code page, and runs in both PowerShells. It does what the zsh and bash blocks do: one
-  `hc get`, the `REVIVE_SHELL` parent check (through `Win32_Process`), then `check --shell
+  `hc get` (one that failed, with a `$LASTEXITCODE` other than 0 and 3, goes on to `check`),
+  the `REVIVE_SHELL` parent check (through `Win32_Process`), then `check --shell
   $PID --dialect pwsh`, read as UTF-8 and run with `Invoke-Expression`, inside
   `try`/`catch` so a broken check never breaks the shell. It runs at once, not at the
   first prompt: PowerShell has no prompt theme that holds output while it starts, and the

@@ -1534,13 +1534,23 @@ function psGreeting(rec, program, greeting) {
   ];
 }
 
-/** What `check` prints for a session it won't resume by itself, in either dialect. */
+/** A line of styled parts that `check` prints for the shell to say, in either dialect. */
+const noteLine = (parts, dialect) => (dialectOf(dialect) === "pwsh" ? ["& {", ...PS_UTF8_ON, `  ${psLine(parts)}`, `  ${PS_UTF8_OFF}`, "}"].join("\n") : printfLine(parts));
+
+/** What `check` prints for a session it won't resume by itself. */
 export function notResumingLine(rec, why, { dialect = "posix" } = {}) {
-  const parts = [
+  return noteLine([
     ["warn", "↻ Revive"], [null, `  not resuming ${AGENTS[rec.agent].name} session ${shortId(rec.session)}: ${why}.`],
     ["dim", " Resume it by hand from the Revive dialog."],
-  ];
-  return dialectOf(dialect) === "pwsh" ? ["& {", ...PS_UTF8_ON, `  ${psLine(parts)}`, `  ${PS_UTF8_OFF}`, "}"].join("\n") : printfLine(parts);
+  ], dialect);
+}
+
+/** What `check` prints when it couldn't ask what is remembered: there may be a session or none. */
+export function unansweredLine({ dialect = "posix" } = {}) {
+  return noteLine([
+    ["warn", "↻ Revive"], [null, "  couldn't look up this terminal's session in herdr-core."],
+    ["dim", " If it had one, resume it from the Revive dialog."],
+  ], dialect);
 }
 
 /**

@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   agentKey, hookPayload, hookOwner, isShell, isPowerShell, promptShell, ownShell, idleWrappedShell, psQuote, psJoin, resumeLine, resumeScriptPwsh,
-  needsCommand, needsHint, notResumingLine, splitCommandLine, parseWinProcesses, readRecord, labelArgs, shouldResume,
+  needsCommand, needsHint, notResumingLine, unansweredLine, splitCommandLine, parseWinProcesses, readRecord, labelArgs, shouldResume,
 } from "../mods/revive/lib/core.js";
 import { engineWord, hasCopilotHooks, pwshBlock, shellBlock, vetRecord, withCopilotHooks, withShellBlock, winOwners, winProcesses } from "../mods/revive/revive.mjs";
 import { claudeProject, claudeStartFolder, agentDirs } from "../mods/revive/lib/sessions.js";
@@ -399,6 +399,22 @@ for (const shell of POWERSHELLS) {
     const [, mark, pid] = r.out.trim().match(/shell:(\d+) pid:(\d+)/);
     assert.equal(mark, pid);
     assert.ok(!existsSync(join(dir, "engine.log")));
+  });
+
+  test(`${shell}: an hc that failed hasn't said that nothing is remembered: the block asks check, and says what it prints (#134)`, () => {
+    // A native program that also writes to stderr, as hc does: with the second
+    // preferences, PowerShell throws at either.
+    for (const preferences of ["", "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n"]) {
+      for (const [code, asked] of [[1, true], [3, false]]) {
+        const dir = temp("failed");
+        const engine = fakeEngine(dir, `${unansweredLine({ dialect: "pwsh" })}\n`);
+        const hc = join(dir, "hc.cmd");
+        writeFileSync(hc, `@echo no answer 1>&2\r\n@exit /b ${code}\r\n`);
+        const r = ps(shell, `${preferences}${pwshBlock(engine)}`, { HC_TERMINAL_ID: "t1", REVIVE_HC: hc, REVIVE_SHELL: "" });
+        assert.equal(existsSync(join(dir, "engine.log")), asked, `${preferences}exit code ${code}: ${r.err}`);
+        assert.equal(/couldn't look up this terminal's session/.test(r.out), asked, r.out + r.err);
+      }
+    }
   });
 
   test(`${shell}: a shell started from one that ran the block doesn't resume`, () => {

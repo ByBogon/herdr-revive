@@ -279,7 +279,8 @@ process to detect when the agent exits.
    `workspace_roots`). The hook labels the terminal (`hc label`) with the agent, the
    session id, the folder, the flags worth keeping, and the pid and start time of the
    terminal's program. Only the agent in the terminal's foreground is recorded (with any
-   wrapper that launches it): a `claude -p` it runs as a tool is not.
+   wrapper that launches it): a `claude -p` it runs as a tool is not. When herdr-core
+   doesn't answer, pi and omp show a warning that the session couldn't be recorded.
 2. **Forget or keep.** When the session ends, `SessionEnd` tells why. You ended it: the
    labels go. A signal ended it (reason `other`): the labels stay, unless whatever sent the
    signal meant it and says so with `revive.mjs forget --session <id>` once the agent is
@@ -293,15 +294,17 @@ process to detect when the agent exits.
    when the session route is left or the TUI disposes cleanly, and skips it on SIGTERM
    or SIGHUP (see [OpenCode](agents.md#opencode)).
 3. **Resume.** After a reboot or a core restart, herdr-core gives the terminal a new shell.
-   Its rc file checks, without starting anything, that a session is remembered and that it
-   wasn't started by hand from another shell, then asks `revive.mjs check`. The terminal's
+   Its rc file checks, without starting anything, that a session is remembered (or that
+   `hc` failed and couldn't tell) and that it wasn't started by hand from another shell,
+   then asks `revive.mjs check`. The terminal's
    own shell is its program, or the shell a wrapper runs as its child (Kiro CLI's or
    Amazon Q's pty wrapper, `script`). A terminal whose program is
    no longer the remembered one (by pid and start time, since pids start over after a
    reboot) lost its agent, so `check` prints the commands that resume the session. The
    shell runs them at its first prompt, once its rc files are done, and hands the agent
    the terminal device itself, so prompt themes that hold the shell's output while it
-   starts (an instant prompt) don't get in the way.
+   starts (an instant prompt) don't get in the way. When herdr-core doesn't answer, `check`
+   asks again for up to 9 seconds, then the shell says so instead of starting silently.
 4. **Fail once.** If the agent exits with an error within 15 seconds, the terminal is
    marked as failed and the dialog offers a retry. A failed session is not tried again
    automatically.
