@@ -2026,21 +2026,23 @@ export function shellBlock(engine = ENGINE) {
     "# Resume the coding agent a herdr terminal lost to a restart or reboot.",
     "# REVIVE_DEBUG=1 says why it did or didn't.",
     `if [ -n "$HC_TERMINAL_ID" ] && [ -f ${q} ] && command -v node >/dev/null 2>&1; then`,
-    `  __revive_j="$("\${REVIVE_HC:-hc}" get "$HC_TERMINAL_ID" --json 2>/dev/null)"`,
+    // `||` after what can fail: a profile with `set -e` would end there.
+    `  __revive_status=0`,
+    `  __revive_j="$("\${REVIVE_HC:-hc}" get "$HC_TERMINAL_ID" --json 2>/dev/null)" || __revive_status=$?`,
     // Two cheap tests before starting node: a session is remembered here, and
     // this shell wasn't started by hand from one that ran this block (its
     // REVIVE_SHELL). Whether it is the terminal's own (its program, or the
     // shell a wrapper runs as its child), `check` decides from the processes.
     // An hc that failed hasn't said that nothing is remembered: `check` asks
     // again. 3 is hc's "no such terminal", 126 and 127 the shell's "can't run hc".
-    `  case "$?:$__revive_j" in *'"revive.session"'*) __revive_has=1 ;; 0:*|3:*|12[67]:*) __revive_has= ;; *) __revive_has=1 ;; esac`,
+    `  case "$__revive_status:$__revive_j" in *'"revive.session"'*) __revive_has=1 ;; 0:*|3:*|12[67]:*) __revive_has= ;; *) __revive_has=1 ;; esac`,
     `  if [ -z "$__revive_has" ]; then`,
     `    if [ -n "$REVIVE_DEBUG" ]; then echo "revive: nothing remembered on $HC_TERMINAL_ID" >&2; fi`,
     `  elif [ "$REVIVE_SHELL" = "$PPID" ]; then`,
     `    if [ -n "$REVIVE_DEBUG" ]; then echo "revive: a shell started inside the terminal's own shell" >&2; fi`,
     `  else`,
-    `    if [ -n "$REVIVE_DEBUG" ]; then __revive="$(node ${q} check --shell $$)"`,
-    `    else __revive="$(node ${q} check --shell $$ 2>/dev/null)"; fi`,
+    `    if [ -n "$REVIVE_DEBUG" ]; then __revive="$(node ${q} check --shell $$)" || :`,
+    `    else __revive="$(node ${q} check --shell $$ 2>/dev/null)" || :; fi`,
     // The agent is interactive: start it at the first prompt, once the rc
     // files are done and the terminal is the shell's again (an instant
     // prompt, for one, holds on to it while they run).
@@ -2053,7 +2055,7 @@ export function shellBlock(engine = ENGINE) {
     `      PROMPT_COMMAND="__revive_run;\${PROMPT_COMMAND}"`,
     `    else eval "$__revive"; unset __revive; fi`,
     `  fi`,
-    `  unset __revive_j __revive_has`,
+    `  unset __revive_j __revive_status __revive_has`,
     // Shells started from this one know it ran here (see ownShell).
     `  REVIVE_SHELL=$$; export REVIVE_SHELL`,
     `fi`,
