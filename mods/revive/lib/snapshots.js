@@ -5,6 +5,7 @@ import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { AGENTS, validId, sessionIdentity } from "./core.js";
+import { powerShellEnv } from "./powershell.js";
 
 const uuid = (s) => typeof s === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s);
 const clean = (value, limit) => typeof value === "string" && value.length > 0 && value.length <= limit
@@ -113,19 +114,28 @@ while ($p) {
 }
 `;
 
-function privateWindowsPath(path, target = true) {
+// Always Windows PowerShell 5.1, which every Windows has.
+const windowsPowerShell = () => join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+
+// `patient`: once more, with longer, when it times out: at boot every shell asks at once.
+// Only up to 45 s in all: the post-reboot message is worth a short wait, never holding up a resume.
+function privateWindowsPath(path, target = true, { patient = false } = {}) {
   if (!snapshotFolder(path, true)) return false;
-  try {
-    execFileSync(join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(WIN_PRIVATE, "utf16le").toString("base64")], {
-        env: { ...process.env, REVIVE_SNAPSHOT_PATH: path, REVIVE_SNAPSHOT_TARGET: target ? "1" : "0" },
-        stdio: ["ignore", "ignore", process.env.REVIVE_DEBUG ? "inherit" : "ignore"], windowsHide: true, timeout: 15_000,
-      });
-    return true;
-  } catch { return false; }
+  const exe = windowsPowerShell();
+  for (const timeout of patient ? [15_000, 30_000] : [15_000]) {
+    try {
+      execFileSync(exe,
+        ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(WIN_PRIVATE, "utf16le").toString("base64")], {
+          env: powerShellEnv(exe, { REVIVE_SNAPSHOT_PATH: path, REVIVE_SNAPSHOT_TARGET: target ? "1" : "0" }),
+          stdio: ["ignore", "ignore", process.env.REVIVE_DEBUG ? "inherit" : "ignore"], windowsHide: true, timeout,
+        });
+      return true;
+    } catch (err) { if (err.code !== "ETIMEDOUT") return false; }
+  }
+  return false;
 }
 
-export const privateMode = (path, st) => win ? privateWindowsPath(path) : st.uid === process.getuid() && !(st.mode & 0o077);
+export const privateMode = (path, st, opts) => win ? privateWindowsPath(path, true, opts) : st.uid === process.getuid() && !(st.mode & 0o077);
 function privateFile(path, max = limit) {
   const st = lstatSync(path);
   if (!st.isFile() || st.size > max || !privateMode(path, st)) throw new Error("Unsafe snapshot file.");
@@ -318,12 +328,13 @@ function sameOwner(match) {
   try { process.kill(pid, 0); }
   catch (err) { if (err.code === "ESRCH") return false; }
   try {
+    const exe = win ? windowsPowerShell() : "/bin/ps";
     const options = { encoding: "utf8", timeout: 3000, windowsHide: true,
-      env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"] };
+      env: powerShellEnv(exe, { LC_ALL: "C" }), stdio: ["ignore", "pipe", "ignore"] };
     const start = win
-      ? Number(execFileSync(join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ? Number(execFileSync(exe,
         ["-NoProfile", "-NonInteractive", "-Command", `([DateTimeOffset](Get-Process -Id ${pid}).StartTime).ToUnixTimeMilliseconds()`], options))
-      : Date.parse(execFileSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], options).trim());
+      : Date.parse(execFileSync(exe, ["-p", String(pid), "-o", "lstart="], options).trim());
     // A PID assigned after the original engine started belongs to a new owner.
     return !Number.isFinite(start) || start <= Number(match[2]) + 1000;
   } catch { return true; }

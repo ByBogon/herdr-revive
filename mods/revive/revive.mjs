@@ -53,13 +53,14 @@ import { agentDirs, claudeProject, claudeStartFolder, codexConversation, codexSe
 import { canStartWorktree, inspectWorktree, reconcileWorktree, submitWorktreeOperation } from "./lib/worktree.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { nativeCodexLookup } from "./lib/native.js";
+import { powerShellEnv } from "./lib/powershell.js";
 import { VERSION } from "./lib/update.js";
 import {
   deleteSnapshot, listSnapshots, readSnapshot, saveSnapshot, snapshotAgent, snapshotFlags,
   snapshotFolder, snapshotId, terminalAddress, validateSnapshotName, workspaceLabel, reserveOpen, releaseOpen, readyOpen, canSubmit,
   readWorktreeJournal, writeWorktreeJournal,
 } from "./lib/snapshots.js";
-import { DEFAULTS, bootTime, greeting, messagesFile, readMessages, writeMessages } from "./lib/messages.js";
+import { DEFAULTS, bootTime, greeting, messagesFile, readMessages, rebooted, writeMessages } from "./lib/messages.js";
 
 const run = promisify(execFile);
 const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
@@ -83,19 +84,6 @@ let psExe;
 function powershell() {
   psExe ??= process.env.REVIVE_PS || (hasCli("pwsh") ? "pwsh" : "powershell");
   return psExe;
-}
-/**
- * Windows PowerShell 5.1 started from a pwsh 7 shell inherits pwsh's
- * PSModulePath and cannot load Microsoft.PowerShell.Security (Get-Acl,
- * Get-ExecutionPolicy). PowerShell 7 keeps its own module path.
- */
-export function powerShellEnv(exe, env = {}) {
-  const merged = { ...process.env, ...env };
-  const base = String(exe).split(/[\\/]/).pop();
-  if (/^powershell(?:\.exe)?$/i.test(base)) {
-    for (const key of Object.keys(merged)) if (/^psmodulepath$/i.test(key)) delete merged[key];
-  }
-  return merged;
 }
 const psArgs = (script) => ["-NoProfile", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
   Buffer.from(`[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`, "utf16le").toString("base64")];
@@ -691,18 +679,22 @@ async function check(args) {
   if (!hasTranscript(rec)) { debug("the session has no transcript; forgot it"); await label(t, clearArgs()); return; }
   // After a reboot, and only when turned on: the post-reboot message. Decided
   // before the resume is marked, which moves the record's time past the boot.
-  // Only where it can go on the resume's command line as the first prompt.
+  // Only where it can go on the resume's command line as the first prompt, and
+  // after a real reboot: reading the messages file checks its ACL, which can
+  // take seconds at boot and is never worth it on a core-only restart.
   const boot = bootTime();
   let greet = null;
-  try {
-    const chosen = greeting(readMessages(messagesFile()), rec, boot);
-    if (chosen && greetsInline(rec, chosen, { dialect })) greet = chosen;
-    else if (chosen) debug("this resume can't carry the post-reboot message");
-  } catch (e) { debug(`no greeting: ${e?.message ?? e}`); }
+  if (rebooted(rec, boot)) {
+    try {
+      const chosen = greeting(readMessages(messagesFile(), { patient: true }), rec, boot);
+      if (chosen && greetsInline(rec, chosen)) greet = chosen;
+      else if (chosen) debug("this resume can't carry the post-reboot message");
+    } catch (e) { debug(`no greeting: ${e?.message ?? e}`); }
+  }
   // Mark it first: a second shell started from this one must not resume it again.
   await label(t, resumedArgs({ pid, since, boot }));
   const opts = { greeting: greet };
-  process.stdout.write((dialect === "pwsh" ? resumeScriptPwsh(rec, ENGINE) : resumeScript(rec, ENGINE, opts)) + "\n");
+  process.stdout.write((dialect === "pwsh" ? resumeScriptPwsh(rec, ENGINE, opts) : resumeScript(rec, ENGINE, opts)) + "\n");
 }
 
 // ── reboot messages ─────────────────────────────────────────────────────────
