@@ -25,7 +25,8 @@ const until = async (done) => { for (let i = 0; !done(); i++) { if (i > 600) thr
  * A stand-in `hc` for one terminal, t1, whose program is this process. It notes
  * every call, keeps the labels it is given, and does what `behave` says for the
  * nth call of a command: "hang" (never answers), "fail" (exit code 1), "gone"
- * (exit code 3, hc's "no such terminal") or a number of ms to answer after.
+ * (exit code 3, hc's "no such terminal") or a number of ms to answer after. One
+ * that hangs or is slow doesn't end at SIGTERM, and notes that it got one.
  */
 function world({ labels = {}, behave = {}, argv = ["omp"] } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "revive-unanswered-")));
@@ -51,6 +52,7 @@ const answer = () => {
     fs.writeFileSync(${JSON.stringify(file("labels.json"))}, JSON.stringify(labels));
   }
 };
+if (how === "hang" || how > 0) process.on("SIGTERM", () => fs.appendFileSync(calls, "SIGTERM " + process.pid + "\\n"));
 if (how === "hang") setTimeout(() => {}, 60_000);
 else if (how === "fail") process.exit(1);
 else if (how === "gone") process.exit(3);
@@ -80,8 +82,15 @@ function restarted(behave, more = {}) {
   return w;
 }
 
+/** The engine, which has to end by itself: a shell waits for `check`, the dialog for `list`. */
+const runEngine = (w, args) => {
+  const r = spawnSync("node", [ENGINE, ...args], { encoding: "utf8", env: w.env, timeout: 30_000 });
+  assert.equal(r.error, undefined);
+  return r;
+};
+
 const check = (w) => {
-  const r = spawnSync("node", [ENGINE, "check", "--shell", String(process.pid)], { encoding: "utf8", env: w.env });
+  const r = runEngine(w, ["check", "--shell", String(process.pid)]);
   // A note is a printf for the shell to run; a resume is only read here.
   const said = /--resume/.test(r.stdout) ? "" : spawnSync("sh", ["-c", r.stdout], { encoding: "utf8" }).stdout;
   return { out: r.stdout, said, code: r.status };
@@ -118,6 +127,7 @@ test("after a restart, an `hc get` that hangs is asked again and the session res
   const w = restarted({ get: ["hang"] });
   assert.match(check(w).out, new RegExp(`omp --resume ${BEFORE}`));
   assert.equal(w.calls("label"), 1);
+  assert.equal(w.calls("SIGTERM"), 0, "the call left over is killed: it may ignore SIGTERM, and check would wait for it");
 });
 
 test("after /new, an `hc get` that hangs is asked again and the new session is recorded", POSIX_HARNESS, async () => {
@@ -135,9 +145,9 @@ test("after /new, an `hc get` that hangs is asked again and the new session is r
 });
 
 test("an older session's write that would complete last doesn't land on the newer session's", POSIX_HARNESS, async () => {
-  // /new while the older session's label takes 12 seconds. The extension gives
-  // its hook up after 10 and goes on; the hook's `hc` would still write. On a
-  // busy machine node itself takes a while to start.
+  // /new while the older session's label takes 12 seconds and ignores SIGTERM.
+  // The extension gives its hook up after 10 and goes on; the hook's `hc` would
+  // still write. On a busy machine node itself takes a while to start.
   const w = world({ behave: { label: [12_000] } });
   writeFileSync(join(w.dir, "node"), `#!/bin/sh\ncase "$1" in *revive.mjs) sleep 2 ;; esac\nexec '${process.execPath}' "$@"\n`);
   chmodSync(join(w.dir, "node"), 0o755);
@@ -161,7 +171,7 @@ test("other agents' hooks ask once: they can overlap, and a late answer could en
 
 test("a terminal whose `hc get` hangs once stays in the list", POSIX_HARNESS, () => {
   const w = restarted({ get: ["hang"] });
-  const { entries } = JSON.parse(spawnSync("node", [ENGINE, "list"], { encoding: "utf8", env: w.env }).stdout);
+  const { entries } = JSON.parse(runEngine(w, ["list"]).stdout);
   assert.deepEqual(entries.map((e) => e.rec.session), [BEFORE]);
 });
 

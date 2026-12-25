@@ -465,7 +465,9 @@ Not checked yet: a real reboot with a Muse session open.
   error is an answer too, unless another call may still have a better one. Everything else
   asks once, also the hooks other agents run: they can overlap, so an answer that came
   late could end up over a newer session's record. `hc label` is sent once everywhere:
-  herdr-core still applies one whose `hc` was killed.
+  herdr-core still applies one whose `hc` was killed. An `hc` that is given up gets
+  SIGKILL: one that ignored SIGTERM would keep `check` waiting, and its label could still
+  land on the next session's record.
 - The shell block asks `${REVIVE_HC:-hc}` for the terminal and starts node only when its
   answer has a `revive.session` label, or when `hc` failed and so didn't say (any exit
   code but 0, 3 for no such terminal, and 126 or 127 for no `hc`), and the shell's parent
