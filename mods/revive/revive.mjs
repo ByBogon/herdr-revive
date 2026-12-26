@@ -173,19 +173,23 @@ const noTerminal = (err) => err.code === 3 || err.code === "ENOENT";
 export { defaultSocket };
 
 /**
- * Whether herdr-core answers on the terminal's socket. An `hc` older than
- * HC_TERMINAL_SOCKET says nothing: it is taken as up, as before.
+ * herdr-core on the terminal's socket: "up", "gone" once it stopped and took the
+ * socket with it, or "silent" when it refuses or needs more than a second. An
+ * `hc` older than HC_TERMINAL_SOCKET says nothing: it is taken as up, as before.
  */
-function coreUp(socket = process.env.HC_TERMINAL_SOCKET) {
-  if (!socket) return Promise.resolve(true);
+function coreState(socket = process.env.HC_TERMINAL_SOCKET) {
+  if (!socket) return Promise.resolve("up");
   return new Promise((resolve) => {
     const c = createConnection(socket);
-    const done = (ok) => { c.destroy(); resolve(ok); };
-    c.setTimeout(1000, () => done(false));
-    c.once("connect", () => done(true));
-    c.once("error", () => done(false));
+    const done = (state) => { c.destroy(); resolve(state); };
+    c.setTimeout(1000, () => done("silent"));
+    c.once("connect", () => done("up"));
+    c.once("error", (err) => done(err.code === "ENOENT" ? "gone" : "silent"));
   });
 }
+
+/** Whether herdr-core answers on that socket. */
+const coreUp = async (socket) => (await coreState(socket)) === "up";
 
 const getTerminal = async (t, call = hc) => JSON.parse(await call(["get", t, "--json"]));
 const label = (t, args) => (args.length ? hc(["label", t, ...args]) : null);
@@ -707,11 +711,15 @@ async function check(args) {
   const shellPid = Number(args[args.indexOf("--shell") + 1]);
   // Which shell reads what this prints: POSIX sh (zsh, bash) or PowerShell's block.
   const dialect = args.includes("--dialect") && args[args.indexOf("--dialect") + 1] === "pwsh" ? "pwsh" : "posix";
+  // The shell block's own `hc get` may have failed because the core stopped, and
+  // one more `hc` would start a new one. A core that is only busy is asked: right
+  // after a reboot it may well be.
+  if (await coreState() === "gone") { debug("herdr-core is not up"); return; }
   // Something is remembered here, or the shell block couldn't tell: a failure is
   // said, not silent. Not to a shell that never resumes by itself, nor when the
   // core is gone, and its terminals with it.
   const unanswered = (line) => async (err) => {
-    if (!noTerminal(err) && process.env.REVIVE_AUTO !== "0" && await coreUp()) process.stdout.write(`${line}\n`);
+    if (!noTerminal(err) && process.env.REVIVE_AUTO !== "0" && await coreState() !== "gone") process.stdout.write(`${line}\n`);
     throw err;
   };
   const terminal = await getTerminal(t, ask).catch(unanswered(unansweredLine({ dialect })));

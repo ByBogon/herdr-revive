@@ -223,9 +223,20 @@ test("check stays silent where nothing would have resumed", POSIX_HARNESS, () =>
   const off = world({ behave: { get: ["fail"] } });
   off.env.REVIVE_AUTO = "0";
   assert.equal(check(off).out, "");
-  const down = world({ behave: { get: ["fail"] } });
-  down.env.HC_TERMINAL_SOCKET = join(down.dir, "no-core");
-  assert.equal(check(down).out, "");
+});
+
+test("check leaves a core that stopped alone, and still asks one that is only busy", POSIX_HARNESS, () => {
+  // The shell block asks check when its own `hc get` failed, which a core that stops makes it do.
+  const gone = restarted({});
+  gone.env.HC_TERMINAL_SOCKET = join(gone.dir, "s");
+  assert.equal(check(gone).out, "");
+  assert.equal(gone.calls("get"), 0, "hc would start a new core");
+  const busy = restarted({});
+  busy.env.HC_TERMINAL_SOCKET = join(busy.dir, "s");
+  writeFileSync(busy.env.HC_TERMINAL_SOCKET, ""); // There, but it refuses.
+  assert.match(check(busy).out, new RegExp(`omp --resume ${BEFORE}`));
+  busy.behave({ get: ["fail"] });
+  assert.match(check(busy).said, /couldn't look up this terminal's session/);
 });
 
 test("a write that fails doesn't keep check from saying why a session isn't resumed", POSIX_HARNESS, () => {

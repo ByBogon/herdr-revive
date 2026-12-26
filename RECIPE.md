@@ -494,7 +494,8 @@ Not checked yet: a real reboot with a Muse session open.
   When herdr-core doesn't confirm the mark that a resume starts, it says `  not resuming
   omp session 9e458eb4: herdr-core didn't confirm the resume.` and starts nothing. Neither
   marks the terminal failed. No such terminal is an answer: nothing is said. Nor is it with
-  `REVIVE_AUTO=0`, or when the core is down.
+  `REVIVE_AUTO=0`. When the terminal's socket is gone, `check` asks nothing and says
+  nothing: `hc` would start a new core.
 - **Resume** in the dialog refuses a record whose folder failed the check, and names the
   folder (*Won't resume: its folder ~/w is missing, not yours, or writable by others.*).
   It refuses a record with needs too, keeps the record, and names them with the command
