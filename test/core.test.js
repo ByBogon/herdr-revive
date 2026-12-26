@@ -509,7 +509,6 @@ test("a greeting that looks like a flag, or an omp restore, isn't put on the com
   assert.equal(greetsInline({ agent: "claude", session: ID }, "  --model x"), false);
   assert.equal(greetsInline({ agent: "claude", session: ID }, ""), false);
   assert.equal(greetsInline({ agent: "omp", session: ID, restore: true }, "hi"), false);
-  assert.equal(greetsInline({ agent: "claude", session: ID }, "hi", { dialect: "pwsh" }), false, "PowerShell: typed in instead");
   assert.equal(greetsInline({ agent: "claude", session: ID }, "hi"), true);
 });
 

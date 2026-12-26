@@ -8,9 +8,10 @@ import { promisify } from "node:util";
 import { command } from "../mods/revive/lib/core.js";
 import { claudeProject, sessionDir, agentDirs } from "../mods/revive/lib/sessions.js";
 import { nativeSessionNote, openWorktreeFork, restoreSnapshot } from "../mods/revive/lib/runtime.js";
-import { snapshotFlags, snapshotFolder } from "../mods/revive/lib/snapshots.js";
+import { reserveOpen, snapshotFlags, snapshotFolder } from "../mods/revive/lib/snapshots.js";
 import { vetSnapshotFolder, snapshotGitExecutable } from "../mods/revive/revive.mjs";
-import { POSIX_HARNESS, WINDOWS } from "./helpers/platform.js";
+import { breakModulePath } from "./helpers/broken-module-path.js";
+import { POSIX_HARNESS, WINDOWS, WINDOWS_ONLY } from "./helpers/platform.js";
 
 const engine = resolve("mods/revive/revive.mjs");
 
@@ -695,8 +696,8 @@ test("the snapshot allowlist drops privileged options, paths, secrets and unknow
   assert.deepEqual(snapshotFlags("codex", ["-m", "gpt-5.4"]), ["--model", "gpt-5.4"]);
 });
 
-test("snapshot storage rejects a shared Windows state directory", { skip: !WINDOWS }, (t) => {
-  // The runner's TEMP can be shared. Start with a private tree under the user profile.
+// The runner's TEMP can be shared. Start with a private tree under the user profile.
+function privateWindowsState(t) {
   const state = realpathSync(mkdtempSync(join(homedir(), "revive-shared-state-")));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   // Git for Windows also ships a whoami.exe with different arguments.
@@ -705,6 +706,28 @@ test("snapshot storage rejects a shared Windows state directory", { skip: !WINDO
   const user = execFileSync(join(system, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" });
   const sid = user.match(/S-1-[\d-]+/)[0];
   execFileSync(icacls, [state, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`]);
+  return { state, icacls };
+}
+
+test("a reused process ID is recognized on Windows when PSModulePath comes from PowerShell 7", WINDOWS_ONLY, (t) => {
+  const { state } = privateWindowsState(t);
+  const xdg = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = state;
+  t.after(() => { if (xdg === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = xdg; });
+  const dir = join(state, "herdr-revive", "snapshots");
+  mkdirSync(dir, { recursive: true });
+  breakModulePath(t);
+  const session = "38f41934-d1dd-4a21-9b9a-4c1fbcc20560";
+  const { token } = reserveOpen("claude", session);
+  assert.deepEqual(reserveOpen("claude", session), { preparing: true }, "this process still owns it");
+  // This process's ID, but recorded by one that started long before it.
+  const ticket = join(dir, readdirSync(dir).find((name) => name.startsWith(".opening-")));
+  writeFileSync(ticket, `${process.pid}.1000.${token}`);
+  assert.deepEqual(reserveOpen("claude", session), { pending: token });
+});
+
+test("snapshot storage rejects a shared Windows state directory", { skip: !WINDOWS }, (t) => {
+  const { state, icacls } = privateWindowsState(t);
   const dir = join(state, "herdr-revive", "snapshots");
   mkdirSync(dir, { recursive: true });
   const list = () => spawnSync(process.execPath, [engine, "snapshot-list"],

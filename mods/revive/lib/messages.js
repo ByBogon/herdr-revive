@@ -38,13 +38,13 @@ const win = process.platform === "win32";
  * with the post-reboot message off. On POSIX the file checked is the one read
  * (opened without following a link, then checked by its descriptor).
  */
-function stored(file) {
+function stored(file, opts) {
   try {
     if (!isAbsolute(file)) return {};
     let text;
     if (win) {
       const st = lstatSync(file);
-      if (!st.isFile() || !privateMode(file, st)) return {};
+      if (!st.isFile() || !privateMode(file, st, opts)) return {};
       text = readFileSync(file, "utf8");
     } else {
       checkParents(file);
@@ -61,9 +61,9 @@ function stored(file) {
   } catch { return {}; }
 }
 
-/** The messages as they apply: the file's values over the defaults. The post-reboot one is off unless turned on. */
-export function readMessages(file) {
-  const s = stored(file);
+/** The messages as they apply: the file's values over the defaults. The post-reboot one is off unless turned on. `patient`: wait longer for a busy Windows to check the file. */
+export function readMessages(file, opts) {
+  const s = stored(file, opts);
   return {
     pre: typeof s.pre === "string" ? s.pre : DEFAULTS.pre,
     post: typeof s.post === "string" ? s.post : DEFAULTS.post,

@@ -133,10 +133,14 @@ test("install and uninstall touch only what they own, with backups", POSIX_HARNE
   assert.equal(readFileSync(join(home, ".zshrc.revive-backup"), "utf8"), "alias g=git\n");
 });
 
+// PowerShell finds its profile through Windows, not USERPROFILE: on Windows
+// only these keep a test that installs or uninstalls out of the person's own.
+const psProfiles = (home) => ({ REVIVE_PWSH_PROFILE: join(home, "pwsh-profile.ps1"), REVIVE_POWERSHELL_PROFILE: join(home, "powershell-profile.ps1") });
+
 // macOS unless a test says otherwise: where bash's block goes depends on it.
 const bareHome = (platform = "darwin") => {
   const home = mkdtempSync(join(tmpdir(), "revive-home-"));
-  const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/bash", REVIVE_PLATFORM: platform };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/bash", REVIVE_PLATFORM: platform, ...psProfiles(home) };
   delete env.CLAUDE_CONFIG_DIR; delete env.CODEX_HOME; delete env.ZDOTDIR; delete env.XDG_CONFIG_HOME;
   return { home, run: (...args) => execFileSync("node", [ENGINE, ...args], { encoding: "utf8", env }) };
 };
@@ -327,7 +331,7 @@ test("zsh's rc file is found through ZDOTDIR set in .zshenv", (t) => {
   const home = mkdtempSync(join(tmpdir(), "revive-home-"));
   mkdirSync(join(home, ".config", "zsh"), { recursive: true });
   writeFileSync(join(home, ".zshenv"), 'export ZDOTDIR="$HOME/.config/zsh"\n');
-  const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/zsh" };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/zsh", ...psProfiles(home) };
   delete env.ZDOTDIR; delete env.CLAUDE_CONFIG_DIR; delete env.CODEX_HOME;
   execFileSync("node", [ENGINE, "install", "--no-codex"], { env });
   assert.ok(readFileSync(join(home, ".config", "zsh", ".zshrc"), "utf8").includes("herdr-revive"));
@@ -558,7 +562,7 @@ const agentsHome = ({ factory = true, cursor = true, droid = factory, cursorAgen
   if (copilot) mkdirSync(join(home, ".copilot"));
   if (copilotCli) fakeCli(bin, "copilot");
   if (agy) fakeCli(bin, "agy");
-  const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/zsh", ZDOTDIR: home, PATH: [bin, "/usr/bin", "/bin"].join(delimiter) };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/zsh", ZDOTDIR: home, PATH: [bin, "/usr/bin", "/bin"].join(delimiter), ...psProfiles(home) };
   delete env.CLAUDE_CONFIG_DIR; delete env.CODEX_HOME; delete env.COPILOT_HOME;
   const run = (...args) => execFileSync(process.execPath, [ENGINE, ...args], { encoding: "utf8", env });
   const json = (...p) => JSON.parse(readFileSync(join(home, ...p), "utf8"));
